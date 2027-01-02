@@ -289,20 +289,28 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 	/** Base class for top-level definitions (layer, model, config). */
 	public abstract static class Definition extends PdslNode {
+		/** The reserved word that introduces this definition. */
+		private final PdslToken.Type keyword;
+
 		/** Identifier name given to this definition in the PDSL source. */
 		private final String name;
 
 		/**
 		 * Constructs a definition node.
 		 *
-		 * @param name   Identifier name as declared in the source
-		 * @param line   Source line number
-		 * @param column Source column number
+		 * @param keyword The reserved word that introduces this kind of definition
+		 * @param name    Identifier name as declared in the source
+		 * @param line    Source line number
+		 * @param column  Source column number
 		 */
-		protected Definition(String name, int line, int column) {
+		protected Definition(PdslToken.Type keyword, String name, int line, int column) {
 			super(line, column);
+			this.keyword = keyword;
 			this.name = name;
 		}
+
+		/** Returns the reserved word that introduces this definition, such as {@link PdslToken.Type#LAYER}. */
+		public PdslToken.Type getKeyword() { return keyword; }
 
 		/** Returns the definition's identifier name. */
 		public String getName() { return name; }
@@ -341,7 +349,7 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		 * @param column  Source column number
 		 */
 		public ConfigDef(String name, Map<String, Expression> entries, int line, int column) {
-			super(name, line, column);
+			super(PdslToken.Type.CONFIG, name, line, column);
 			this.entries = entries;
 		}
 
@@ -398,7 +406,13 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		public DataDef(String name, List<Parameter> parameters,
 					   Map<String, Expression> derivations,
 					   int line, int column) {
-			super(name, line, column);
+			this(PdslToken.Type.DATA, name, parameters, derivations, line, column);
+		}
+
+		/** Constructs the definition of a kind of data block that {@code keyword} introduces. */
+		protected DataDef(PdslToken.Type keyword, String name, List<Parameter> parameters,
+						  Map<String, Expression> derivations, int line, int column) {
+			super(keyword, name, line, column);
 			this.parameters = parameters;
 			this.derivations = derivations;
 		}
@@ -447,7 +461,7 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		public StateDef(String name, List<Parameter> parameters,
 						Map<String, Expression> derivations,
 						int line, int column) {
-			super(name, parameters, derivations, line, column);
+			super(PdslToken.Type.STATE, name, parameters, derivations, line, column);
 		}
 	}
 
@@ -479,7 +493,7 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		public LayerDef(String name, List<Parameter> parameters,
 						Expression returnShape, List<Statement> body,
 						int line, int column) {
-			super(name, line, column);
+			super(PdslToken.Type.LAYER, name, line, column);
 			this.parameters = parameters;
 			this.returnShape = returnShape;
 			this.body = body;
@@ -525,7 +539,7 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		 */
 		public ModelDef(String name, List<Parameter> parameters,
 						List<Statement> body, int line, int column) {
-			super(name, line, column);
+			super(PdslToken.Type.MODEL, name, line, column);
 			this.parameters = parameters;
 			this.body = body;
 		}
@@ -555,32 +569,42 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		/** Name of this parameter as declared in the PDSL source. */
 		private final String name;
 
-		/** Type keyword: {@code weight}, {@code scalar}, {@code int}, {@code float}, or a config name. */
-		private final String typeName;
+		/** The first token of the declared type, which determines the type and its name. */
+		private final PdslToken typeToken;
 
 		/** Shape annotation for weight-typed parameters; {@code null} for scalar/int/float types. */
 		private final Expression shape;
 
 		/**
-		 * @param name     parameter name
-		 * @param typeName type keyword (weight, scalar, int, float, or a user-defined config name)
-		 * @param shape    shape expression for weight types, or null
-		 * @param line     source line number
-		 * @param column   source column number
+		 * @param name      parameter name
+		 * @param typeToken the first token of the declared type
+		 * @param shape     shape expression for weight types, or null
+		 * @param line      source line number
+		 * @param column    source column number
 		 */
-		public Parameter(String name, String typeName, Expression shape,
-						 int line, int column) {
+		public Parameter(String name, PdslToken typeToken, Expression shape, int line, int column) {
 			super(line, column);
 			this.name = name;
-			this.typeName = typeName;
+			this.typeToken = typeToken;
 			this.shape = shape;
 		}
 
 		/** Returns the parameter name. */
 		public String getName() { return name; }
 
-		/** Returns the type keyword string. */
-		public String getTypeName() { return typeName; }
+		/** Returns the type of the token the declared type starts with, which tells the types apart. */
+		public PdslToken.Type getType() { return typeToken.getType(); }
+
+		/** Returns whether this parameter takes the weights a model is built from. */
+		public boolean isCheckpoint() { return typeToken.is(PdslToken.ContextualWord.CHECKPOINT); }
+
+		/**
+		 * Returns the name of the type as declared, {@code shape} for a bare shape. Unlike
+		 * {@link #getType()} it tells apart parameters of two different named configurations.
+		 */
+		public String getTypeName() {
+			return getType() == PdslToken.Type.LBRACKET ? "shape" : typeToken.getValue();
+		}
 
 		/** Shape annotation (for weight parameters), or null. */
 		public Expression getShape() { return shape; }
@@ -835,11 +859,9 @@ public abstract class PdslNode implements Tree<PdslNode> {
 	 *
 	 * <p>The body is built once for each member of the group, in the group's order, with the
 	 * member bound to {@code name}. The number of repetitions is the number of members the data
-	 * holds. A repetition differs from the others in the weights it reads and, when the statement
-	 * names an index ({@code stack weights.model.layers as layer, i { body }}), in the member's
-	 * zero-based position, which locates per-member state such as a slice of a cache. That keeps
-	 * the text the same shape as a diagram of the model, which draws the stack as one box
-	 * repeated.</p>
+	 * holds, and the body has no index to compute with: each repetition differs from the others
+	 * only in the members it reads. That keeps the text the same shape as a diagram of the
+	 * model, which draws the stack as one box repeated.</p>
 	 */
 	public static class StackStatement extends Statement {
 		/** The weight group whose members the body is repeated over. */
@@ -847,9 +869,6 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 		/** The name each repetition binds its member to. */
 		private final String name;
-
-		/** The name each repetition binds the position of its member to, or {@code null} for none. */
-		private final String index;
 
 		/** Statements forming the repeated body. */
 		private final List<Statement> body;
@@ -859,17 +878,14 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		 *
 		 * @param group  The weight group expression
 		 * @param name   The member name
-		 * @param index  The name of the member's position, or {@code null} when the body has none
 		 * @param body   The repeated body
 		 * @param line   Source line number
 		 * @param column Source column number
 		 */
-		public StackStatement(Expression group, String name, String index, List<Statement> body,
-							  int line, int column) {
+		public StackStatement(Expression group, String name, List<Statement> body, int line, int column) {
 			super(line, column);
 			this.group = group;
 			this.name = name;
-			this.index = index;
 			this.body = body;
 		}
 
@@ -878,12 +894,6 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 		/** Returns the name each repetition binds its member to. */
 		public String getName() { return name; }
-
-		/**
-		 * Returns the name each repetition binds the zero-based position of its member to, in the
-		 * group's member order, or {@code null} when the statement names none.
-		 */
-		public String getIndex() { return index; }
 
 		/** Returns the repeated body. */
 		public List<Statement> getBody() { return body; }
@@ -1301,8 +1311,8 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		/** The left-hand operand. */
 		private final Expression left;
 
-		/** The operator symbol (e.g., {@code +}, {@code -}, {@code ==}). */
-		private final String operator;
+		/** The operator token, for example a {@link PdslToken.Type#PLUS}. */
+		private final PdslToken operator;
 
 		/** The right-hand operand. */
 		private final Expression right;
@@ -1311,12 +1321,12 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		 * Constructs a binary operation node.
 		 *
 		 * @param left     Left-hand operand
-		 * @param operator Operator symbol
+		 * @param operator Operator token
 		 * @param right    Right-hand operand
 		 * @param line     Source line number
 		 * @param column   Source column number
 		 */
-		public BinaryOp(Expression left, String operator, Expression right,
+		public BinaryOp(Expression left, PdslToken operator, Expression right,
 						int line, int column) {
 			super(line, column);
 			this.left = left;
@@ -1327,8 +1337,8 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		/** Returns the left-hand operand. */
 		public Expression getLeft() { return left; }
 
-		/** Returns the operator symbol. */
-		public String getOperator() { return operator; }
+		/** Returns the kind of operation. */
+		public PdslToken.Type getOperator() { return operator.getType(); }
 
 		/** Returns the right-hand operand. */
 		public Expression getRight() { return right; }
@@ -1340,14 +1350,14 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 		@Override
 		public String getDisplayLabel() {
-			return operator;
+			return operator.getValue();
 		}
 	}
 
 	/** Unary operation: {@code -expr}. */
 	public static class UnaryOp extends Expression {
-		/** The operator symbol (e.g., {@code -}). */
-		private final String operator;
+		/** The operator token, for example a {@link PdslToken.Type#MINUS}. */
+		private final PdslToken operator;
 
 		/** The operand expression. */
 		private final Expression operand;
@@ -1355,19 +1365,19 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		/**
 		 * Constructs a unary operation node.
 		 *
-		 * @param operator Operator symbol
+		 * @param operator Operator token
 		 * @param operand  Operand expression
 		 * @param line     Source line number
 		 * @param column   Source column number
 		 */
-		public UnaryOp(String operator, Expression operand, int line, int column) {
+		public UnaryOp(PdslToken operator, Expression operand, int line, int column) {
 			super(line, column);
 			this.operator = operator;
 			this.operand = operand;
 		}
 
-		/** Returns the operator symbol. */
-		public String getOperator() { return operator; }
+		/** Returns the kind of operation. */
+		public PdslToken.Type getOperator() { return operator.getType(); }
 
 		/** Returns the operand expression. */
 		public Expression getOperand() { return operand; }
@@ -1379,7 +1389,7 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 		@Override
 		public String getDisplayLabel() {
-			return operator;
+			return operator.getValue();
 		}
 	}
 
@@ -1481,7 +1491,7 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 		@Override
 		public String getDisplayLabel() {
-			return "weight";
+			return PdslToken.Type.WEIGHT.getKeyword();
 		}
 	}
 }

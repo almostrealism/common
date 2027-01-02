@@ -884,8 +884,6 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * <p>Weight normalization decomposes the weight matrix W into a direction component v
 	 * and a magnitude component g: W = g * v / ||v||</p>
 	 *
-	 * <p>This is used by Stable Audio Open / DAC autoencoders.</p>
-	 *
 	 * <p>The returned block owns the normalized filters: its setup computes them from g and v,
 	 * which must still hold their values then, and destroying it releases them. It borrows g, v
 	 * and the bias.</p>

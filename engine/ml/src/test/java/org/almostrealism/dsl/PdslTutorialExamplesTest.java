@@ -257,13 +257,20 @@ public class PdslTutorialExamplesTest extends TestSuiteBase {
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", settings);
 		args.put("position", position);
-		args.put("key_caches", keyCaches);
-		args.put("value_caches", valueCaches);
+
+		TraversalPolicy cache = new TraversalPolicy(8, dim);
+		Map<String, PackedCollection> caches = new HashMap<>();
+		for (int layer = 0; layer < 2; layer++) {
+			String prefix = "layers." + layer + ".attn.";
+			caches.put(prefix + "key_cache", keyCaches.range(cache, layer * cache.getTotalSize()));
+			caches.put(prefix + "value_cache", valueCaches.range(cache, layer * cache.getTotalSize()));
+		}
 
 		List<String> programs = programs();
 		PdslLoader loader = new PdslLoader();
 		return loader.buildModel(loader.parse(programs.get(programs.size() - 1)), "toy_decoder",
-				new TraversalPolicy(1, dim), new StateDictionary(tensors), args);
+				new TraversalPolicy(1, dim),
+				new StateDictionary(tensors).extend(new StateDictionary(caches)), args);
 	}
 
 	/** An {@code accum} in a model body is rejected with the message the page quotes. */
@@ -451,14 +458,12 @@ public class PdslTutorialExamplesTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Allocates a zero-filled tensor.
+	 * Allocates a tensor, every element of which is zero.
 	 *
 	 * @param dims its shape
 	 * @return the tensor
 	 */
 	private static PackedCollection weights(int... dims) {
-		PackedCollection tensor = new PackedCollection(new TraversalPolicy(dims));
-		tensor.clear();
-		return tensor;
+		return new PackedCollection(new TraversalPolicy(dims));
 	}
 }

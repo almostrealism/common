@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-package org.almostrealism.ml.qwen3;
+package org.almostrealism.ml;
 
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
@@ -41,8 +41,8 @@ import java.util.stream.Collectors;
  * output the {@link MaskedTokenCrossEntropy} target, {@code [seqLen, 2]}: at row {@code r} the token
  * that follows position {@code r}, and a mask that is one where that token belongs to the answer
  * (its tokens and the end of the message) and zero on the prompt and the padding after the
- * sequence. A sample's loss is therefore the mean negative log likelihood of its answer given the
- * clips and the question.</p>
+ * sequence. A sample's loss is therefore the mean negative log likelihood of its answer given its
+ * prompt.</p>
  *
  * <p>Each example also keeps its {@link InstructionExample verdict}: a {@code [seqLen]} collection
  * holding the answer's first token at the position that predicts it and {@code -1} elsewhere, which
@@ -105,7 +105,7 @@ public class InstructionCache implements Dataset<PackedCollection>, Destroyable 
 
 	/**
 	 * Returns the token that is the verdict of the most examples, the lowest such token on a tie:
-	 * what a model that ignores the clips and the question would best answer every time.
+	 * what a model that ignores the prompt would best answer every time.
 	 *
 	 * @return the most common verdict token
 	 * @throws IllegalStateException if the cache is empty

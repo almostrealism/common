@@ -46,9 +46,9 @@ import java.util.function.Supplier;
 /**
  * Which collections {@link SequentialBlock#destroy()} and {@link Model#destroy()} release:
  * the weights that the layers it owns allocated and the weights a {@link WeightedBlock} created,
- * but never the weights
- * of a child it {@link SequentialBlock#borrow(org.almostrealism.model.Block) borrows}, nor weights
- * a layer was given.
+ * but never the weights of a child it was
+ * {@link SequentialBlock#add(org.almostrealism.model.Block, boolean) given} without inheriting it,
+ * nor weights a layer was given.
  */
 public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestFeatures {
 	/** The width of every layer. */
@@ -69,7 +69,7 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 
 		SequentialBlock block = new SequentialBlock(shape(SIZE));
 		block.add(ownedLayer);
-		Assert.assertSame(borrowedLayer, block.borrow(borrowedLayer));
+		Assert.assertSame(borrowedLayer, block.add(borrowedLayer, false));
 		Assert.assertEquals(2, block.getBlocks().size());
 
 		block.destroy();
@@ -92,8 +92,8 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 		PackedCollection borrowedWeight = borrowedLayer.getWeights().get(0);
 
 		SequentialBlock block = new SequentialBlock(shape(SIZE));
-		block.borrow(borrowedLayer);
-		block.borrow(borrowedLayer);
+		block.add(borrowedLayer, false);
+		block.add(borrowedLayer, false);
 		block.add(ownedLayer);
 
 		block.destroy();

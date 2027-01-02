@@ -22,11 +22,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.layers.AdapterConfig;
-import org.almostrealism.ml.qwen3.InstructionCache;
-import org.almostrealism.ml.qwen3.InstructionEvaluation;
-import org.almostrealism.ml.qwen3.InstructionExample;
-import org.almostrealism.ml.qwen3.InstructionTuning;
+import org.almostrealism.ml.InstructionCache;
+import org.almostrealism.ml.InstructionEvaluation;
+import org.almostrealism.ml.InstructionExample;
+import org.almostrealism.ml.InstructionTuning;
 import org.almostrealism.ml.qwen3.Qwen3OmniCaptioner;
+import org.almostrealism.ml.qwen3.Qwen3OmniInstructionTuning;
 import org.almostrealism.optimize.TrainingResult;
 
 import java.io.File;
@@ -438,7 +439,7 @@ public class InstructionDataset implements ConsoleFeatures {
 				.targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV, AdapterConfig.TargetLayer.SELF_ATTENTION_OUT);
 		try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(args[1],
 				seconds * SampleQuestion.MAX_SAMPLES, SampleCaptions.DEFAULT_TOKENS)) {
-			dataset.tune(new InstructionTuning(captioner, seqLen, layers, adapters, learningRate),
+			dataset.tune(new Qwen3OmniInstructionTuning(captioner, seqLen, layers, adapters, learningRate),
 					epochs, Path.of(args[2]));
 		}
 
@@ -448,15 +449,15 @@ public class InstructionDataset implements ConsoleFeatures {
 	/**
 	 * Caches this folder's examples through a tuning, evaluates the held-out ones, trains, evaluates
 	 * them again and saves the adapters with the figures and this folder's provenance. The tuning is
-	 * released at the end. The audio is prepared for the {@link InstructionTuning#getCaptioner()
-	 * captioner the tuning adapts}.
+	 * released at the end. The audio is prepared for the
+	 * {@link Qwen3OmniInstructionTuning#getCaptioner() captioner the tuning adapts}.
 	 *
 	 * @param tuning the tuning of a captioner
 	 * @param epochs passes over the training examples
 	 * @param output the file to write the adapter bundle to
 	 * @throws IOException if the bundle cannot be written
 	 */
-	public void tune(InstructionTuning tuning, int epochs, Path output) throws IOException {
+	public void tune(Qwen3OmniInstructionTuning tuning, int epochs, Path output) throws IOException {
 		Qwen3OmniCaptioner captioner = tuning.getCaptioner();
 		InstructionCache training = null;
 		InstructionCache heldOut = null;

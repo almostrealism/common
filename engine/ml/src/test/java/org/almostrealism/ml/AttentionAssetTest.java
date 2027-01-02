@@ -251,11 +251,9 @@ public class AttentionAssetTest extends TestSuiteBase implements AttentionFeatur
 	}
 
 	/**
-	 * {@code attentionArguments(...)} zero-initializes the key and value caches it allocates:
-	 * {@link PackedCollection} allocates backing memory directly from the hardware provider
-	 * without guaranteeing zeroed contents, and the deleted Java assembly this asset replaced
-	 * relied on caches starting at zero so unwritten rows do not perturb the softmax/scale
-	 * numerics of the first few forward passes.
+	 * The key and value caches {@code attentionArguments(...)} allocates start at zero, as every new
+	 * {@link PackedCollection} does, so unwritten rows do not perturb the softmax/scale numerics of
+	 * the first few forward passes.
 	 */
 	@Test(timeout = 60000)
 	public void attentionArgumentsClearsCaches() {

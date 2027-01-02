@@ -44,6 +44,7 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
@@ -110,7 +111,7 @@ public class BackendMemoryAccountingTest extends TestSuiteBase {
 		for (DataContext<MemoryData> context : Hardware.getLocalHardware().getAllDataContexts()) {
 			if (context instanceof CLDataContext cl) {
 				backends.add(backend("OpenCL", (max, excess) ->
-						new CLMemoryProvider(cl, null, 4, max, CLMemoryProvider.Location.DEVICE) {
+						new CLMemoryProvider(cl, cl.getMemoryQueue(), 4, max, CLMemoryProvider.Location.DEVICE) {
 							@Override
 							protected CLMemory createMemory(int size, long bytes) {
 								return super.createMemory(size + excess.getAsInt(), bytes + 4L * excess.getAsInt());
@@ -251,6 +252,36 @@ public class BackendMemoryAccountingTest extends TestSuiteBase {
 		provider.deallocate(0, empty);
 		Assert.assertEquals(0, provider.getAllocatedMemory());
 		Assert.assertEquals(0, provider.getAllocatedCount());
+	}
+
+	/**
+	 * Every block reads as zeros until it is written, including one allocated after blocks of the
+	 * same size were filled with other values and released, whose storage the backend may hand out
+	 * again. Code throughout the project reads collections it has created and not yet written, so
+	 * no caller clears a new one, and a provider that fails here is defective.
+	 */
+	@Test(timeout = 120000)
+	public void newBlockIsZeroed() {
+		HardwareMemoryProvider<RAM> provider = provider(16);
+		double[] written = new double[BLOCK_ELEMENTS];
+		Arrays.fill(written, 7.0);
+
+		for (int round = 0; round < 4; round++) {
+			List<RAM> blocks = new ArrayList<>();
+			for (int i = 0; i < 4; i++) {
+				blocks.add(provider.allocate(BLOCK_ELEMENTS));
+			}
+
+			for (RAM block : blocks) {
+				double[] values = new double[BLOCK_ELEMENTS];
+				Arrays.fill(values, -1.0);
+				provider.getMem(block, 0, values, 0, BLOCK_ELEMENTS);
+				Assert.assertArrayEquals("round " + round, new double[BLOCK_ELEMENTS], values, 0.0);
+				provider.setMem(block, 0, written, 0, BLOCK_ELEMENTS);
+			}
+
+			blocks.forEach(block -> provider.deallocate(BLOCK_ELEMENTS, block));
+		}
 	}
 
 	/** Releasing a block a second time does not take its bytes off the total again. */

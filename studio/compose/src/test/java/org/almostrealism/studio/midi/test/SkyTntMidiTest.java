@@ -349,10 +349,6 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 					 tokenPosition, tokenKeys, tokenValues, true, EPSILON, weights.get("lm_head.weight"));
 			 CompiledModel netReference = net.compile(false);
 			 CompiledModel tokenReference = netToken.compile(false)) {
-			netKeys.clear();
-			netValues.clear();
-			tokenKeys.clear();
-			tokenValues.clear();
 			midi.setTokenLogitsListener((event, step, logits) -> {
 				positions.add(new int[] { event, step });
 				actual.add(logits.toArray());
@@ -413,9 +409,7 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 	 * @return the caches, shaped by {@link SkyTntConfig#keyValueCacheShape}
 	 */
 	private PackedCollection emptyCaches(SkyTntConfig config, int layers) {
-		PackedCollection caches = new PackedCollection(config.keyValueCacheShape(layers));
-		caches.clear();
-		return caches;
+		return new PackedCollection(config.keyValueCacheShape(layers));
 	}
 
 	/**
@@ -666,7 +660,6 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 					 false, EPSILON, null);
 			 CompiledModel netModel = net.compile(false)) {
 			PackedCollection input = new PackedCollection(new TraversalPolicy(1, DIM));
-			netPos.clear();
 			PackedCollection output = netModel.forward(input);
 
 			Assert.assertNotNull("Net output should not be null", output);
@@ -708,7 +701,6 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 					 true, EPSILON, lmHeadWeight);
 			 CompiledModel netTokenModel = netToken.compile(false)) {
 			PackedCollection input = new PackedCollection(new TraversalPolicy(1, DIM));
-			tokenPos.clear();
 			PackedCollection output = netTokenModel.forward(input);
 
 			Assert.assertNotNull("net_token output should not be null", output);

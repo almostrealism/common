@@ -21,6 +21,7 @@ import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
+import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -110,15 +111,15 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "softmax": return callSoftmax(args);
 			case "log_softmax": return callLogSoftmax(args);
 			case "embedding": return callEmbedding(args);
-			case "silu": return callActivation("silu");
-			case "relu": return callActivation("relu");
-			case "gelu": return callActivation("gelu");
-			case "gelu_erf": return callActivation("gelu_erf");
-			case "sigmoid": return callActivation("sigmoid");
-			case "tanh_act": return callActivation("tanh_act");
+			case "silu": return silu();
+			case "relu": return relu();
+			case "gelu": return gelu();
+			case "gelu_erf": return geluErf();
+			case "sigmoid": return sigmoid();
+			case "tanh_act": return tanh();
 			case "snake": return callSnake(args);
-			case "cos": return callTrigonometric("cos", args);
-			case "sin": return callTrigonometric("sin", args);
+			case "cos": return callTrigonometric(name, args, input -> cos(c(input)));
+			case "sin": return callTrigonometric(name, args, input -> sin(c(input)));
 			case "slice": return callSlice(args);
 			case "lerp": return callLerp(args);
 			case "reshape": return callReshape(args);
@@ -1176,26 +1177,6 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	}
 
 	/**
-	 * Builds an activation block for the given activation type name.
-	 *
-	 * @param type One of {@code "silu"}, {@code "relu"}, {@code "gelu"} (the tanh approximation),
-	 *             {@code "gelu_erf"} (the exact form), {@code "sigmoid"} or {@code "tanh_act"}
-	 * @return The corresponding activation {@link Block}
-	 */
-	private Function<TraversalPolicy, CellularLayer> callActivation(String type) {
-		switch (type) {
-			case "silu": return silu();
-			case "relu": return relu();
-			case "gelu": return gelu();
-			case "gelu_erf": return geluErf();
-			case "sigmoid": return sigmoid();
-			case "tanh_act": return tanh();
-			default:
-				throw new PdslParseException("Unknown activation: " + type);
-		}
-	}
-
-	/**
 	 * Builds an element-wise trigonometric block factory ({@code cos} or {@code sin}), applying the
 	 * function to every element of the input and preserving its shape. The sine and cosine
 	 * computations each define their own producer-level derivative, so a block built from one
@@ -1203,23 +1184,24 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * Fourier feature projection, where a frequency-scaled projection is split into its cosine and
 	 * sine components.
 	 *
-	 * @param name the function, {@code "cos"} or {@code "sin"}
-	 * @param args the call arguments, which must be empty
+	 * @param name     the function as a program calls it, which also names the layer
+	 * @param args     the call arguments, which must be empty
+	 * @param function the function applied to the input
 	 * @return a factory that creates the trigonometric layer for any input shape
 	 */
-	private Function<TraversalPolicy, Block> callTrigonometric(String name, List<Object> args) {
+	private Function<TraversalPolicy, Block> callTrigonometric(String name, List<Object> args,
+															   Factor<PackedCollection> function) {
 		if (!args.isEmpty()) {
 			throw new PdslParseException(name + "() expects no arguments, got " + args.size());
 		}
-		return inputShape -> layer(name, inputShape, inputShape,
-				input -> "cos".equals(name) ? cos(c(input)) : sin(c(input)));
+		return inputShape -> layer(name, inputShape, inputShape, function);
 	}
 
 	/**
 	 * Builds a learnable Snake activation block factory with per-channel parameters:
 	 * {@code f(x) = x + (1 / beta) * sin^2(alpha * x)}, applied element-wise with each channel's
-	 * own {@code alpha} and {@code beta}. Snake is the periodic activation the neural audio codecs
-	 * (Descript, Stable Audio) use in place of a rectifier, so its harmonics track the signal's
+	 * own {@code alpha} and {@code beta}. Snake is a periodic activation used in place of a
+	 * rectifier where a signal is synthesized, so that its harmonics track the signal's
 	 * pitch. {@code alpha} and {@code beta} are {@code [channels]} vectors indexed by axis 1 of the
 	 * {@code [batch, channels, length]} input.
 	 *
@@ -1419,8 +1401,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 
 	/**
 	 * Returns the sinusoidal position table of {@code length} positions, each {@code channels}
-	 * wide: sines in the first half of each row and cosines in the second, the table a
-	 * Whisper-style audio encoder adds to its features.
+	 * wide: sines in the first half of each row and cosines in the second.
 	 *
 	 * @param args {@code (length, channels)}
 	 * @return the producer of the {@code [length, channels]} table

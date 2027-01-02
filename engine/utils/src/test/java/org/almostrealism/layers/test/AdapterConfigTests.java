@@ -186,6 +186,36 @@ public class AdapterConfigTests extends TestSuiteBase implements LayerFeatures, 
 	}
 
 	/**
+	 * Two configurations are equal, with equal hash codes, exactly when their rank, alpha and
+	 * targets all agree, whatever order the targets were given in. A change to any one of the three
+	 * makes them unequal, and a configuration is never equal to null or to an object of another type.
+	 */
+	@Test(timeout = 5000)
+	public void equalityFollowsRankAlphaAndTargets() {
+		AdapterConfig config = new AdapterConfig().rank(4).alpha(8.0)
+				.targets(TargetLayer.SELF_ATTENTION_QKV, TargetLayer.FFN_OUT);
+		AdapterConfig same = new AdapterConfig().rank(4).alpha(8.0)
+				.targets(TargetLayer.FFN_OUT, TargetLayer.SELF_ATTENTION_QKV);
+
+		Assert.assertTrue("A configuration equals itself", config.equals(config));
+		Assert.assertEquals(config, same);
+		Assert.assertEquals(same, config);
+		Assert.assertEquals(config.hashCode(), same.hashCode());
+		Assert.assertEquals(AdapterConfig.minimal(), new AdapterConfig().rank(4).alpha(8.0));
+
+		Assert.assertNotEquals(config, new AdapterConfig().rank(5).alpha(8.0)
+				.targets(TargetLayer.SELF_ATTENTION_QKV, TargetLayer.FFN_OUT));
+		Assert.assertNotEquals(config, new AdapterConfig().rank(4).alpha(8.000001)
+				.targets(TargetLayer.SELF_ATTENTION_QKV, TargetLayer.FFN_OUT));
+		Assert.assertNotEquals(config, new AdapterConfig().rank(4).alpha(8.0)
+				.targets(TargetLayer.SELF_ATTENTION_QKV));
+		Assert.assertNotEquals(config, new AdapterConfig().rank(4).alpha(8.0)
+				.targets(TargetLayer.SELF_ATTENTION_QKV, TargetLayer.FFN_OUT, TargetLayer.FFN_GATE));
+		Assert.assertNotEquals(config, null);
+		Assert.assertNotEquals(config, config.toString());
+	}
+
+	/**
 	 * Test loraOrDense creates LoRA layer when configured.
 	 */
 	@Test(timeout = 60000)

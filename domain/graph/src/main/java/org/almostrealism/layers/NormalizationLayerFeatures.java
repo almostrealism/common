@@ -663,7 +663,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * {@code n} elements this is the usual RMSNorm of each {@code n}-feature vector. With
 	 * {@code [heads, headSize]} weights, each head's {@code headSize} slice of the input is
 	 * normalized separately while every head keeps its own scale — the per-head query/key
-	 * normalization of Qwen3-style attention.</p>
+	 * normalization of attention.</p>
 	 *
 	 * <p>The weights and biases belong to the caller: destroying the layer leaves them alive.</p>
 	 *

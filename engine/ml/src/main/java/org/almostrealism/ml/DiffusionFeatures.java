@@ -223,9 +223,9 @@ public interface DiffusionFeatures extends LayerFeatures {
 			// As dense(int, int) does, the block's setup draws the weights from a scaled random normal
 			// (randn / inputSize) and the biases start from zero; the silu_mlp asset defines the structure.
 			PackedCollection weightIn = mlp.weight(shape(timeLen, inputCount), w -> randnInit(w, 1.0 / inputCount));
-			PackedCollection biasIn = mlp.weight(shape(timeLen), b -> a(p(b.each()), c(0.0)));
+			PackedCollection biasIn = mlp.weight(shape(timeLen));
 			PackedCollection weightOut = mlp.weight(shape(outLen, timeLen), w -> randnInit(w, 1.0 / timeLen));
-			PackedCollection biasOut = mlp.weight(shape(outLen), b -> a(p(b.each()), c(0.0)));
+			PackedCollection biasOut = mlp.weight(shape(outLen));
 
 			mlp.add(siluMlp(shape(inputCount), weightIn, biasIn, weightOut, biasOut));
 		});

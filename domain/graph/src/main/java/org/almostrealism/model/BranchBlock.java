@@ -281,8 +281,8 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 * <p>Releases the {@link #append(Block) appended} children, the backward cell and the
 	 * gradient accumulation buffer. A child is part of this branch point: nothing else in the
 	 * model holds it as a step, so the branch is the only place its memory can be released from.
-	 * A block that must outlive this branch is appended inside a block that
-	 * {@link SequentialBlock#borrow(Block) borrows} it.</p>
+	 * A block that must outlive this branch is appended inside a {@link SequentialBlock} that was
+	 * {@link SequentialBlock#add(Block, boolean) given} it without inheriting it.</p>
 	 */
 	@Override
 	public void destroy() {

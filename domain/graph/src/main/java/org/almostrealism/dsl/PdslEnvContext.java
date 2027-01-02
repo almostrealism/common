@@ -49,7 +49,7 @@ class PdslEnvContext implements PdslPrimitiveContext {
 
 	@Override
 	public int channels() {
-		Object value = env.get("channels");
+		Object value = env.get(PdslEnvironment.CHANNELS);
 		if (value == null) {
 			throw new PdslParseException(
 					"Primitive requires `channels` to be defined in the PDSL environment");
@@ -59,7 +59,7 @@ class PdslEnvContext implements PdslPrimitiveContext {
 
 	@Override
 	public int signalSize() {
-		Object value = env.get("signal_size");
+		Object value = env.get(PdslEnvironment.SIGNAL_SIZE);
 		if (value == null) {
 			throw new PdslParseException(
 					"Primitive requires `signal_size` to be defined in the PDSL environment");
@@ -69,7 +69,7 @@ class PdslEnvContext implements PdslPrimitiveContext {
 
 	@Override
 	public void setChannels(int channels) {
-		env.set("channels", channels);
+		env.set(PdslEnvironment.CHANNELS, channels);
 	}
 
 	@Override

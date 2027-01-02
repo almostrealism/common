@@ -1,5 +1,6 @@
 package org.almostrealism.ml.qwen3;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
@@ -342,14 +343,15 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 * weights, {@code /pdsl/qwen2.pdsl} (Qwen2 and Qwen2.5) for one without, and
 	 * {@code /pdsl/qwen3_moe.pdsl} for a {@link Qwen3MoeConfig mixture of experts}. The file
 	 * describes everything from the token's embedding to the vocabulary logits: every decoder
-	 * layer, the final RMSNorm and the output projection. This method binds the checkpoint, the configuration and the position, compiles the result, and
-	 * looks up each token's embedding row as the model's input.
+	 * layer, the final RMSNorm and the output projection. This method binds the checkpoint
+	 * together with each layer's {@link #attentionCaches() caches}, the configuration and the
+	 * position, compiles the result, and looks up each token's embedding row as the model's input.
 	 *
 	 * <p>The position, the key and value caches and the compiled transformer created here belong to
-	 * this instance, which releases them in {@link #destroy()}. If building or compiling the transformer fails, they
-	 * are released here before the failure is rethrown, because a constructor that fails leaves
-	 * no instance for a caller to destroy; a failure to release them is attached to it as
-	 * suppressed.</p>
+	 * this instance, which releases them in {@link #destroy()}. If building or compiling the
+	 * transformer fails, they are released here before the failure is rethrown, because a
+	 * constructor that fails leaves no instance for a caller to destroy; a failure to release them
+	 * is attached to it as suppressed.</p>
 	 *
 	 * @param profile Operation profile for performance tracking
 	 * @param requirements Compute requirements for hardware acceleration
@@ -362,18 +364,16 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		this.position = new PackedCollection(1);
 
 		try {
-			this.keyCaches = keyValueCache(config.keyValueCacheShape());
-			this.valueCaches = keyValueCache(config.keyValueCacheShape());
+			this.keyCaches = new PackedCollection(config.keyValueCacheShape());
+			this.valueCaches = new PackedCollection(config.keyValueCacheShape());
 
 			Map<String, Object> args = new HashMap<>();
 			args.put("settings", config.toPdslSettings());
 			args.put("position", p(position));
-			args.put("key_caches", keyCaches);
-			args.put("value_caches", valueCaches);
 
 			PdslLoader loader = new PdslLoader();
 			this.transformer = loader.buildModel(loader.parseResource("/pdsl/" + modelName + ".pdsl"),
-					modelName, shape(1, config.dim), stateDict, args, requirements);
+					modelName, shape(1, config.dim), stateDict.extend(attentionCaches()), args, requirements);
 
 			// Compile the transformer and store for testing
 			this.compiledModel = transformer.compile(false, profile);
@@ -393,6 +393,27 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 			position = null;
 			throw e;
 		}
+	}
+
+	/**
+	 * Names each decoder layer's part of {@link #keyCaches} and {@link #valueCaches} after the
+	 * attention it belongs to: {@code model.layers.N.self_attn.key_cache} and
+	 * {@code model.layers.N.self_attn.value_cache}, beside that attention's projections. The model
+	 * programs read a layer's caches by those names, as they read its weights.
+	 *
+	 * @return the {@code [seqLen, width]} caches of every layer, which are views that own no memory
+	 */
+	private StateDictionary attentionCaches() {
+		TraversalPolicy cache = config.keyValueCacheShape().traverse(1).item();
+		Map<String, PackedCollection> caches = new HashMap<>();
+		int offset = 0;
+		for (String layer : stateDict.group("model.layers").members()) {
+			String attention = "model.layers." + layer + ".self_attn.";
+			caches.put(attention + "key_cache", keyCaches.range(cache, offset));
+			caches.put(attention + "value_cache", valueCaches.range(cache, offset));
+			offset += cache.getTotalSize();
+		}
+		return new StateDictionary(caches);
 	}
 
 	/**
@@ -456,8 +477,8 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 
 	/**
 	 * Releases the generator, together with the compiled transformer, the transformer it was
-	 * compiled from and the position and key and value caches it was built with; every release is attempted even when an
-	 * earlier one fails. The transformer's layers borrow the checkpoint's weights, so the
+	 * compiled from and the position and key and value caches it was built with; every release is
+	 * attempted even when an earlier one fails. The transformer's layers borrow the checkpoint's weights, so the
 	 * {@link StateDictionary} and tokenizer are not released. This instance cannot generate
 	 * afterwards; a repeated call is harmless.
 	 */

@@ -24,6 +24,8 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Input;
 import org.almostrealism.dsl.PdslNode;
+import org.almostrealism.layers.CellularLayer;
+import org.almostrealism.ml.NextTokenDataset;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
@@ -598,30 +600,25 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Returns the tokens of one exchange as a training example lays it out: the {@link #prompt prompt}
-	 * for clips with the given numbers of rows and a question, then the answer's tokens and the end of
-	 * the message, which is what the decoder would generate in answering. The prompt is tokenized as
-	 * it is at inference, so the first {@code prompt(question, rows).length} tokens are the prompt.
+	 * Returns the tokens the decoder would generate in giving an answer after a
+	 * {@link #prompt prompt}: the answer's own, and the end of the message.
 	 *
-	 * @param question the question's text, or null for none
-	 * @param answer   the answer's text
-	 * @param rows     the number of rows of each clip's encoding, at least one clip
-	 * @return the exchange's token ids
-	 * @throws IllegalArgumentException if there is no clip
+	 * @param answer the answer's text
+	 * @return the answer's token ids
 	 */
-	public int[] exchange(String question, String answer, int... rows) {
-		return IntStream.concat(IntStream.concat(IntStream.of(prompt(question, rows)),
-						IntStream.of(getTokenizer().encode(answer, false, false))), IntStream.of(endToken))
-				.toArray();
+	public int[] answer(String answer) {
+		return IntStream.concat(IntStream.of(getTokenizer().encode(answer, false, false)),
+				IntStream.of(endToken)).toArray();
 	}
 
 	/**
 	 * Returns the decoder's input for a sequence of tokens, as the decoder is fed it at generation:
 	 * each token's row of {@code model.embed_tokens.weight}, except that the audio placeholders take
-	 * the rows of the clips' encodings, the first clip's rows in its placeholders and so on. As at
-	 * generation, a token selects its row by offset and the row is copied on the device, so no token
-	 * value is written from the host; positions after the tokens hold the embedding of token 0, which
-	 * a causal decoder never lets an earlier position see.
+	 * the rows of the clips' encodings, the first clip's rows in its placeholders and so on. The
+	 * token ids reach the device as the one window of a {@link NextTokenDataset}, the
+	 * {@link #embeddings(int) token embedding} gathers their rows, and each clip's encoding is then
+	 * copied over the rows of its placeholders. Positions after the tokens hold the embedding of
+	 * token 0, which a causal decoder never lets an earlier position see.
 	 *
 	 * @param tokens    the token ids, at most {@code length}
 	 * @param encodings the clips' encodings, {@code [rows, dim]} each, as many rows in all as there are
@@ -629,8 +626,8 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @param length    the number of positions of the sequence
 	 * @return a new {@code [1, length, dim]} collection, owned by the caller
 	 * @throws IllegalArgumentException if there are more tokens than positions, a token is not in the
-	 *                                  vocabulary, or the placeholders and the encodings' rows differ in
-	 *                                  number
+	 *                                  vocabulary, the placeholders and the encodings' rows differ in
+	 *                                  number, or the placeholders of a clip are not consecutive
 	 */
 	public PackedCollection embed(int[] tokens, List<PackedCollection> encodings, int length) {
 		int dim = decoder.dim;
@@ -643,13 +640,11 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		if (placeholders != rows) {
 			throw new IllegalArgumentException(placeholders + " audio placeholders cannot take the "
 					+ rows + " rows of the encodings");
-		} else if (IntStream.of(tokens).anyMatch(token -> token < 0 || token >= decoder.vocabSize)) {
-			throw new IllegalArgumentException("A token is outside the vocabulary of " + decoder.vocabSize);
 		}
 
-		int[] starts = new int[encodings.size()];
+		int[] clipStart = new int[encodings.size()];
 		int position = 0;
-		for (int clip = 0; clip < starts.length; clip++) {
+		for (int clip = 0; clip < encodings.size(); clip++) {
 			int clipRows = encodings.get(clip).getShape().getTotalSize() / dim;
 			while (tokens[position] != audioToken) position++;
 			int start = position;
@@ -658,22 +653,21 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 						+ " are not consecutive from position " + start);
 			}
 
-			starts[clip] = start;
+			clipStart[clip] = start;
 			position = start + clipRows;
 		}
 
-		PackedCollection table = getDecoderWeights().require("model.embed_tokens.weight");
-		PackedCollection embedded = new PackedCollection(shape(1, length, dim));
-		for (int p = 0; p < length; p++) {
-			embedded.setFrom(dim * p, table, dim * (p < tokens.length ? tokens[p] : 0), dim);
+		try (NextTokenDataset window = NextTokenDataset.ofSequence(tokens, decoder.vocabSize, length);
+			 Model embeddings = embeddings(length);
+			 CompiledModel compiled = embeddings.compile(false)) {
+			PackedCollection tokenRows = compiled.forward(window.iterator().next().getInput());
+			return Try.initialize(new PackedCollection(shape(1, length, dim)), embedded -> {
+				embedded.setFrom(0, tokenRows);
+				for (int clip = 0; clip < clipStart.length; clip++) {
+					embedded.setFrom(dim * clipStart[clip], encodings.get(clip));
+				}
+			});
 		}
-
-		for (int clip = 0; clip < encodings.size(); clip++) {
-			PackedCollection encoding = encodings.get(clip);
-			embedded.setFrom(dim * starts[clip], encoding, 0, encoding.getShape().getTotalSize());
-		}
-
-		return embedded;
 	}
 
 	/**
@@ -799,9 +793,31 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	private Model features(int samples) {
 		TraversalPolicy input = shape(samples);
 		TraversalPolicy output = shape(audio.features(Input.value(input, 0)));
-		Model features = new Model(input);
-		features.add(layer("whisperFeatures", input, output, audio::features));
-		return features;
+		return model(layer("whisperFeatures", input, output, audio::features));
+	}
+
+	/**
+	 * Returns the decoder's token embedding over a sequence of the given length. Its one layer
+	 * borrows {@code model.embed_tokens.weight}, so destroying it leaves the checkpoint alive.
+	 *
+	 * @param length the number of positions
+	 * @return the embedding, from the token ids {@code [length]} to {@code [length, dim]}, owned by
+	 *         the caller
+	 */
+	private Model embeddings(int length) {
+		return model(embedding(shape(length), getDecoderWeights().require("model.embed_tokens.weight")));
+	}
+
+	/**
+	 * Returns a model of one layer.
+	 *
+	 * @param layer the layer, which the model inherits
+	 * @return the model, owned by the caller
+	 */
+	private Model model(CellularLayer layer) {
+		Model model = new Model(layer.getInputShape());
+		model.add(layer);
+		return model;
 	}
 
 	/**

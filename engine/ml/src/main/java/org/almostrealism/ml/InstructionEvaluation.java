@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-package org.almostrealism.ml.qwen3;
+package org.almostrealism.ml;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -26,11 +26,10 @@ import java.util.Map;
  * @param examples                  the number of examples evaluated
  * @param verdictAccuracy           the fraction of examples whose verdict, the first token of the
  *                                  answer, is the token the decoder ranks highest at the position
- *                                  that predicts it, given the clips and the question
+ *                                  that predicts it, given the example's prompt
  * @param majorityVerdictAccuracy   the trivial baseline: the fraction of examples whose verdict is
  *                                  the verdict most common among the training examples, which a
- *                                  model that ignores the clips and the question scores by giving it
- *                                  every time
+ *                                  model that ignores the prompt scores by giving it every time
  * @param meanNegativeLogLikelihood the mean over the examples of each answer's mean negative log
  *                                  likelihood per token, in nats, the end of the message included
  */
@@ -48,7 +47,7 @@ public record InstructionEvaluation(int examples, double verdictAccuracy, double
 	}
 
 	/**
-	 * Returns the figures as named metrics, such as a {@link org.almostrealism.ml.ModelBundle}
+	 * Returns the figures as named metrics, such as a {@link ModelBundle}
 	 * records, each name beginning with a prefix.
 	 *
 	 * @param prefix the prefix of every name, such as {@code held_out_}

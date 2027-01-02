@@ -294,6 +294,13 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	private cl_context ctx;
 
 	/**
+	 * The command queue of the main device, on which memory is transferred and new buffers are
+	 * zeroed. Owned by this context and released, just before {@link #ctx}, once every block of
+	 * {@link #mainRam} is gone, since releasing a block may still use it.
+	 */
+	private cl_command_queue memoryQueue;
+
+	/**
 	 * The main OpenCL memory provider for RAM allocations. Typed as {@link HardwareMemoryProvider}
 	 * (always a {@link CLMemoryProvider}), not the plain {@link MemoryProvider} interface, so
 	 * {@link #destroy()} can register a completion callback via
@@ -493,11 +500,11 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 
 		if (Hardware.enableVerbose) log("Hardware[" + name + "]: OpenCL context initialized");
 
-		cl_command_queue queue = CL.clCreateCommandQueue(ctx, mainDevice, 0, null);
+		memoryQueue = CL.clCreateCommandQueue(ctx, mainDevice, 0, null);
 		if (Hardware.enableVerbose)
 			log("Hardware[" + getName() + "]: OpenCL read/write command queue initialized");
 
-		mainRam = new CLMemoryProvider(this, queue, getPrecision().bytes(),
+		mainRam = new CLMemoryProvider(this, memoryQueue, getPrecision().bytes(),
 						maxReservation * getPrecision().bytes(), location);
 
 		start = null;
@@ -608,6 +615,17 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	public cl_context getClContext() {
 		ensureStarted();
 		return ctx;
+	}
+
+	/**
+	 * Returns the command queue a {@link CLMemoryProvider} of this context transfers memory on.
+	 * Triggers lazy initialization if not already started.
+	 *
+	 * @return the memory {@link cl_command_queue} for this data context
+	 */
+	public cl_command_queue getMemoryQueue() {
+		ensureStarted();
+		return memoryQueue;
 	}
 
 	/**
@@ -876,8 +894,17 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 		}
 	}
 
-	/** Releases the underlying OpenCL context, once, if it has not already been released. */
+	/**
+	 * Releases the memory command queue and then the underlying OpenCL context, each once. The
+	 * queue goes first because an OpenCL command queue retains its context, so releasing only the
+	 * context would leave both alive.
+	 */
 	private synchronized void releaseClContext() {
+		if (memoryQueue != null) {
+			CL.clReleaseCommandQueue(memoryQueue);
+			memoryQueue = null;
+		}
+
 		if (ctx != null) {
 			CL.clReleaseContext(ctx);
 			ctx = null;

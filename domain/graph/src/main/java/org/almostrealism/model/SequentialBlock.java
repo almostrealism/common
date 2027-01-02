@@ -77,8 +77,9 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	private List<Block> blocks;
 
 	/**
-	 * The child blocks this block does not own, identified by reference: they were supplied by
-	 * a caller through {@link #borrow(Block)}, and {@link #destroy()} leaves them alive.
+	 * The child blocks this block did not inherit when they were {@link #add(Block, boolean) added},
+	 * identified by reference. They belong to whoever supplied them, and {@link #destroy()} leaves
+	 * them alive.
 	 */
 	private final Set<Block> borrowed = Collections.newSetFromMap(new IdentityHashMap<>());
 
@@ -193,18 +194,34 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	}
 
 	/**
+	 * Appends a pre-built block, which this block inherits: {@link #destroy()} destroys it.
+	 *
+	 * @param <T>   the concrete block type
+	 * @param block the block to append
+	 * @return {@code block}, for fluent chaining
+	 * @throws IllegalArgumentException if the block's input shape does not match the current output shape
+	 * @see #add(Block, boolean)
+	 */
+	public <T extends Block> T add(T block) {
+		return add(block, true);
+	}
+
+	/**
 	 * Appends a pre-built block, wiring its forward and backward cells into the chain.
 	 *
 	 * <p>The previous block's forward cell is wired to the new block's forward cell. The new
 	 * block's backward cell is wired to the previous block's backward receptor. If a
 	 * {@link ParameterUpdate} has been set it is applied to the new block immediately.</p>
 	 *
-	 * @param <T>   the concrete block type
-	 * @param block the block to append
+	 * @param <T>     the concrete block type
+	 * @param block   the block to append
+	 * @param inherit {@code true} if this block takes over the block, so that {@link #destroy()}
+	 *                destroys it; {@code false} if it is only borrowed, and stays alive for whoever
+	 *                supplied it to release
 	 * @return {@code block}, for fluent chaining
 	 * @throws IllegalArgumentException if the block's input shape does not match the current output shape
 	 */
-	public <T extends Block> T add(T block) {
+	public <T extends Block> T add(T block, boolean inherit) {
 		if (block.getInputShape().getTotalSize() != getOutputShape().getTotalSize())
 			throw new IllegalArgumentException("Cannot add a Block which expects " + block.getInputShape() +
 					" input to a SequentialBlock that produces " + getOutputShape());
@@ -232,6 +249,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		}
 
 		blocks.add(block);
+		if (!inherit) borrowed.add(block);
 		applyParameterUpdate(block);
 
 		// Chain with existing receptor if one was set (e.g., via andThen() for cache writes)
@@ -242,22 +260,6 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		} else {
 			forward.setReceptor(push);
 		}
-		return block;
-	}
-
-	/**
-	 * Appends a block this block does not own, wiring it exactly as {@link #add(Block)} does.
-	 * The block belongs to whoever supplied it, which remains responsible for releasing it:
-	 * {@link #destroy()} destroys every other child but leaves a borrowed one alive.
-	 *
-	 * @param <T>   the concrete block type
-	 * @param block the block to append
-	 * @return {@code block}, for fluent chaining
-	 * @throws IllegalArgumentException if the block's input shape does not match the current output shape
-	 */
-	public <T extends Block> T borrow(T block) {
-		add(block);
-		borrowed.add(block);
 		return block;
 	}
 
@@ -787,8 +789,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Destroys every child block except the {@link #borrow(Block) borrowed} ones, which
-	 * belong to whoever supplied them, nulls the internal list, and releases the {@link Owned}
+	 * <p>Destroys every child block except those {@link #add(Block, boolean) added} without being
+	 * inherited, which belong to whoever supplied them, nulls the internal list, and releases the {@link Owned}
 	 * fields of subclasses. The receptors attached to this block's own cells are dropped, and
 	 * pushing to those cells, connecting them to another receptor or reading their receptor
 	 * throws an {@link IllegalStateException}.</p>

@@ -32,24 +32,23 @@ import java.util.function.Supplier;
  * A {@link SequentialBlock} whose layers are built over weights that the block creates for them:
  * the randomly drawn weights of an untrained layer, or the effective weight a weight-normalized
  * convolution computes from its stored magnitude and direction. The layers borrow those weights,
- * so the block is their owner. It allocates every one of them itself, through {@link #weight},
- * computes their values during {@link #setup()}, ahead of the setup of its children, and releases
- * them when it is {@link #destroy() destroyed}.
+ * so the block is their owner. It allocates every one of them itself, through its {@code weight}
+ * methods, computes their values during {@link #setup()}, ahead of the setup of its children, and
+ * releases them when it is {@link #destroy() destroyed}.
  *
  * <p>Only what the block creates belongs to it, and nothing can be handed to it to look after. A
- * weight a caller already holds, such as a checkpoint tensor, is passed to the layers directly and
- * stays the caller's, and so does state the caller has to reach between forward passes, such as an
- * attention cache it clears for every sequence.</p>
+ * weight a caller already holds is passed to the layers directly and stays the caller's, and so
+ * does state the caller has to reach between forward passes.</p>
  */
 public class WeightedBlock extends SequentialBlock {
-	/** The weights created through {@link #weight}, in order. */
+	/** The weights created for the layers of this block, in order. */
 	@Owned
 	private List<PackedCollection> created = new ArrayList<>();
 
 	/**
-	 * The operations that compute the values of the {@link #created} weights, in the same order.
-	 * They belong to this block, as does any state they were built over, such as the values a
-	 * random generator has drawn.
+	 * The operations that compute the values of the {@link #created} weights that do not start at
+	 * zero, in the order those weights were created. They belong to this block, as does any state
+	 * they were built over, such as the values a random generator has drawn.
 	 */
 	private final List<Supplier<Runnable>> initialization = new ArrayList<>();
 
@@ -75,22 +74,34 @@ public class WeightedBlock extends SequentialBlock {
 	 */
 	public PackedCollection weight(TraversalPolicy shape,
 								   Function<PackedCollection, Supplier<Runnable>> initialization) {
+		PackedCollection weight = weight(shape);
+		this.initialization.add(initialization.apply(weight));
+		return weight;
+	}
+
+	/**
+	 * Allocates a weight of {@code shape} that this block owns, every element of which is zero
+	 * until a layer of this block writes it.
+	 *
+	 * @param shape the shape of the weight
+	 * @return the weight, valid until this block is destroyed
+	 * @throws IllegalStateException if this block has been destroyed
+	 */
+	public PackedCollection weight(TraversalPolicy shape) {
 		if (created == null) {
 			throw new IllegalStateException("Cannot create a weight for a destroyed block");
 		}
 
 		PackedCollection weight = new PackedCollection(shape);
 		created.add(weight);
-		weight.clear();
-		this.initialization.add(initialization.apply(weight));
 		return weight;
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Computes the values of every {@link #weight weight} this block created, in the order they
-	 * were created, and then runs the setup of each child block.</p>
+	 * <p>Computes the values of the weights this block created, in the order they were created, and
+	 * then runs the setup of each child block.</p>
 	 */
 	@Override
 	public Supplier<Runnable> setup() {

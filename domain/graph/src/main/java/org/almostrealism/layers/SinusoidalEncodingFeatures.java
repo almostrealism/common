@@ -23,9 +23,9 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.GeometryFeatures;
 
 /**
- * Sinusoidal encodings of positions: the position table of the Transformer and the timestep
- * embeddings of diffusion models, together with the frequency ladder they share. Each table is a
- * single element-wise {@link CollectionProducer} expression over its indices.
+ * Sinusoidal encodings of positions, over whole-number indices or arbitrary values, together with
+ * the frequency ladder they share. Each table is a single element-wise {@link CollectionProducer}
+ * expression over its indices.
  *
  * <p>{@link LayerFeatures} extends this interface, so every type that builds layers has these
  * encodings available.</p>
@@ -35,8 +35,7 @@ import org.almostrealism.geometry.GeometryFeatures;
 public interface SinusoidalEncodingFeatures extends GeometryFeatures {
 
 	/**
-	 * Returns the sinusoidal position table of the Transformer and of Whisper-style audio
-	 * encoders: row {@code p} holds {@code sin(p * w_i)} in its first {@code channels / 2} entries
+	 * Returns the sinusoidal table of a sequence of positions: row {@code p} holds {@code sin(p * w_i)} in its first {@code channels / 2} entries
 	 * and {@code cos(p * w_i)} in the rest, for {@code w_i = 10000^(-i / (channels / 2 - 1))}.
 	 * It is the {@link #sinusoidalPositions(Producer, int, boolean, double, double, double) general
 	 * table} of the positions {@code 0} to {@code length - 1} with a frequency shift of one.
@@ -56,8 +55,7 @@ public interface SinusoidalEncodingFeatures extends GeometryFeatures {
 	}
 
 	/**
-	 * Returns the sinusoidal embeddings of arbitrary positions, such as the timesteps of a diffusion
-	 * model. With {@code h = channels / 2} frequencies {@code w_i = exp(-ln(maxPeriod) * i / (h -
+	 * Returns the sinusoidal embeddings of arbitrary positions, which need not be whole numbers. With {@code h = channels / 2} frequencies {@code w_i = exp(-ln(maxPeriod) * i / (h -
 	 * frequencyShift))}, the row of position {@code t} holds {@code sin(scale * t * w_i)} in its
 	 * first {@code h} entries and {@code cos(scale * t * w_i)} in the next {@code h}, or the cosines
 	 * first when {@code cosineFirst} is set; an odd {@code channels} leaves a final zero. Each cosine

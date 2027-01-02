@@ -1031,9 +1031,8 @@ Other Stable Audio 3 building blocks:
 - **KV Caching** - Attention keys/values cached to avoid recomputation
 - **Grouped-Query Attention** - Reduces KV cache size by 4x
 - **Hardware Compilation** - JIT compilation to native/GPU code
-- **Memory Efficiency** - KV caches rely on zero-fill at allocation to avoid numerical issues;
-  see [ml-inference-pipeline.md](../../docs/internals/ml-inference-pipeline.md#zero-initialization)
-  for which memory providers this currently holds for
+- **Memory Efficiency** - KV caches start at zero because every new collection does, whatever the
+  backend; see [Memory initialization guarantees](../../docs/internals/packed-collection-examples.md#memory-initialization-guarantees)
 - **Batch Processing** - Support for processing multiple sequences
 
 ## Testing

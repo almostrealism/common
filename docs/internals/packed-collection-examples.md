@@ -444,31 +444,24 @@ directly — the system selects the appropriate provider.
 
 ### Memory initialization guarantees
 
-These guarantees have evolved over time; the table below reflects the current
-implementations (verify against the cited sources if in doubt).
-
-A plain constructor (`new PackedCollection(shape)`) always allocates directly
-from the active `MemoryProvider`. The standard backends zero-initialize the
-new allocation:
+A new collection (`new PackedCollection(shape)`) reads as zeros on every backend.
+Zeroing it is the job of the `MemoryProvider`, never of the code that creates the
+collection: **do not call `clear()` or `fill(0.0)` on a collection you have just
+created**. If one is found holding anything else, the provider is defective, and a
+clear at the call site only hides that from everyone else. Fix the provider, or
+report it. `BackendMemoryAccountingTest` holds every provider to this.
 
 | Backend | Mechanism |
 |---|---|
 | JVM (`JVMMemoryProvider`) | `new double[len]` — zeroed by the Java language spec |
-| Native CPU/JNI (`NativeMemoryProvider`) | `calloc` (see `Malloc.getFunctionDefinition`) |
-| Metal (`MetalMemoryProvider`, default mode) | `newBufferWithLength` — zero-filled per the Metal API contract (`MTL.cpp createBuffer32`) |
-| NIO (`NativeBufferMemoryProvider`) | `ByteBuffer.allocateDirect` — zeroed by the JVM spec |
+| Native CPU/JNI (`NativeMemoryProvider`, calloc mode) | `calloc` (see `Malloc.getFunctionDefinition`) |
+| Native CPU/JNI (`NativeMemoryProvider`, direct mode) | `ByteBuffer.allocateDirect` — zeroed by the JVM spec |
+| Metal (`MetalMemoryProvider`) | `newBufferWithLength` — zero-filled per the Metal API contract (`createBuffer32` in `MTL.cpp`) |
+| CUDA (`CudaMemoryProvider`) | a device memset of every new buffer, and of every released one the provider reuses |
+| OpenCL (`CLMemoryProvider`) | a device fill of every new buffer, whose contents OpenCL itself leaves undefined |
 
-The exceptions, where zero contents are **NOT** guaranteed:
+Two kinds of memory are not new allocations, and keep what was written to them:
 
-- **OpenCL (`CLMemoryProvider`) on every `Location` value** — bare
-  `clCreateBuffer` with `CL_MEM_READ_WRITE`; the OpenCL specification leaves
-  the contents undefined. `CLMemoryProvider.Location.HOST`,
-  `CLMemoryProvider.Location.HEAP`, and `CLMemoryProvider.Location.DELEGATE`
-  are no longer honored by `CLMemoryProvider` itself (a warning is logged at
-  construction); they remain in the enum only for source compatibility and
-  behave as `DEVICE`. See `CLMemoryProvider` Javadoc for the full statement.
-  Zero contents are only established after a subsequent `fill(0.0)`,
-  `clear()`, or kernel write.
 - **Heap-carved allocations** — `PackedCollection.factory()` under an active
   `Heap` (or inside `Heap.stage(...)`) carves bump-pointer views from the
   stage's backing block without clearing them. The block is zeroed when first
@@ -481,11 +474,8 @@ The exceptions, where zero contents are **NOT** guaranteed:
   are preserved. This is by design: shared memory exists to share content
   with another process.
 
-Providers do not pool freed chunks (deallocation destroys the memory), so a
-fresh provider allocation comes from a freshly allocated region rather than a
-reused one — earlier contents of destroyed collections cannot reappear through
-the plain constructor, and a new OpenCL allocation begins in the
-spec-defined undefined state rather than reading from a freed buffer.
+The contents of a destroyed collection therefore never reappear in a new one, even
+where the provider reuses the released buffer.
 
 ### Why destroy() matters
 

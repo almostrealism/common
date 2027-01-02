@@ -320,7 +320,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	/**
 	 * Returns the files the weights of this dictionary were loaded from: its GGUF file, its
 	 * safetensors files, or the protobuf libraries that were read. A dictionary built from a map of
-	 * weights, and a {@link #group} or {@link #overlay} view, was loaded from no file.
+	 * weights, and a {@link #group}, {@link #overlay} or {@link #extend} view, was loaded from no file.
 	 *
 	 * @return the source files, possibly none
 	 */
@@ -706,16 +706,52 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 			}
 		}
 
-		Map<String, PackedCollection> overlaid = new HashMap<>(weights);
-		overlaid.keySet().removeAll(replacements.keySet());
-		overlaid.putAll(replacements.weights);
-		Map<String, BlockQuantizedTensor> overlaidQuantized = new HashMap<>(quantized);
-		overlaidQuantized.keySet().removeAll(replacements.keySet());
-		overlaidQuantized.putAll(replacements.quantized);
+		return union(replacements);
+	}
+
+	/**
+	 * Returns this dictionary with more tensors in it: a dictionary holding every tensor of this one
+	 * and every tensor of {@code additions}, under the names each has. A model that keeps state for
+	 * every layer of a checkpoint, such as an attention's key/value cache, adds each layer's state
+	 * under that layer's name, so that whatever reads the layer's {@link #group} finds its state
+	 * beside its weights.
+	 *
+	 * <p>The result is a non-owning view like a {@link #group}: it copies, reads and moves no
+	 * tensor, and destroying it releases nothing. This dictionary and {@code additions} are not
+	 * modified, and the tensors of both must outlive every model built from the result.</p>
+	 *
+	 * @param additions the tensors to add, under names this dictionary does not have
+	 * @return the extended dictionary
+	 * @throws IllegalArgumentException if this dictionary already has a tensor an addition names
+	 */
+	public StateDictionary extend(StateDictionary additions) {
+		for (String key : additions.keySet()) {
+			if (containsKey(key)) {
+				throw new IllegalArgumentException("Cannot add " + key + ", which already names a tensor");
+			}
+		}
+
+		return union(additions);
+	}
+
+	/**
+	 * Returns a non-owning dictionary of the tensors of this one and of {@code other}, holding
+	 * {@code other}'s tensor under every name both have, in whichever form it has it.
+	 *
+	 * @param other the tensors that take precedence
+	 * @return the combined dictionary
+	 */
+	private StateDictionary union(StateDictionary other) {
+		Map<String, PackedCollection> combined = new HashMap<>(weights);
+		combined.keySet().removeAll(other.keySet());
+		combined.putAll(other.weights);
+		Map<String, BlockQuantizedTensor> combinedQuantized = new HashMap<>(quantized);
+		combinedQuantized.keySet().removeAll(other.keySet());
+		combinedQuantized.putAll(other.quantized);
 		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
-		encodings.keySet().removeAll(replacements.keySet());
-		encodings.putAll(replacements.sourceEncodings);
-		return new StateDictionary(overlaid, encodings, overlaidQuantized, metadata, false);
+		encodings.keySet().removeAll(other.keySet());
+		encodings.putAll(other.sourceEncodings);
+		return new StateDictionary(combined, encodings, combinedQuantized, metadata, false);
 	}
 
 	/**

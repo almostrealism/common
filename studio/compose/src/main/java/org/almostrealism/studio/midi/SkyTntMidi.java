@@ -328,10 +328,10 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		this.netInput = new PackedCollection(shape(1, config.hiddenSize));
 		this.netTokenInput = new PackedCollection(shape(1, config.hiddenSize));
 		this.permittedLogits = new PackedCollection(config.vocabSize);
-		this.netKeyCaches = keyValueCache(config.keyValueCacheShape(config.netLayers));
-		this.netValueCaches = keyValueCache(config.keyValueCacheShape(config.netLayers));
-		this.netTokenKeyCaches = keyValueCache(config.keyValueCacheShape(config.netTokenLayers));
-		this.netTokenValueCaches = keyValueCache(config.keyValueCacheShape(config.netTokenLayers));
+		this.netKeyCaches = new PackedCollection(config.keyValueCacheShape(config.netLayers));
+		this.netValueCaches = new PackedCollection(config.keyValueCacheShape(config.netLayers));
+		this.netTokenKeyCaches = new PackedCollection(config.keyValueCacheShape(config.netTokenLayers));
+		this.netTokenValueCaches = new PackedCollection(config.keyValueCacheShape(config.netTokenLayers));
 
 		PdslLoader loader = new PdslLoader();
 		PdslNode.Program program = loader.parseResource("/pdsl/midi/skytnt_lm_head.pdsl");

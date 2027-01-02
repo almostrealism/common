@@ -42,6 +42,8 @@
  *       encoder and its Whisper features</li>
  *   <li>{@link org.almostrealism.ml.qwen3.Qwen3OmniCaptioner} - Describes a clip of audio
  *       in prose with a Qwen3-Omni captioner checkpoint</li>
+ *   <li>{@link org.almostrealism.ml.qwen3.Qwen3OmniInstructionTuning} - Fine-tunes a captioner
+ *       to answer questions about clips</li>
  * </ul>
  *
  * @see org.almostrealism.ml.qwen3.Qwen3

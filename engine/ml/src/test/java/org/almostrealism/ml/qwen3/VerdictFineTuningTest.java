@@ -18,7 +18,9 @@ package org.almostrealism.ml.qwen3;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
@@ -28,7 +30,12 @@ import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.hardware.mem.ReleaseOrigin;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.ParameterUpdate;
+import org.almostrealism.ml.InstructionCache;
+import org.almostrealism.ml.InstructionEvaluation;
+import org.almostrealism.ml.InstructionExample;
+import org.almostrealism.ml.InstructionTuning;
 import org.almostrealism.ml.ModelBundle;
+import org.almostrealism.ml.SequenceDecoderModel;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.tokenization.ByteLevelEncoder;
 import org.almostrealism.model.CompiledModel;
@@ -38,7 +45,10 @@ import org.almostrealism.optimize.MaskedTokenCrossEntropy;
 import org.almostrealism.optimize.ModelOptimizer;
 import org.almostrealism.optimize.TrainingResult;
 import org.almostrealism.optimize.ValueTarget;
+import org.almostrealism.protobuf.Model;
 import org.almostrealism.util.AllocationTestFeatures;
+import org.almostrealism.util.CompilationMeasurement;
+import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.AfterClass;
@@ -65,9 +75,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
- * Instruction fine-tuning of an audio-to-text captioner through {@link InstructionTuning}, on a
+ * Instruction fine-tuning of an audio-to-text captioner through {@link Qwen3OmniInstructionTuning}, on a
  * small synthetic checkpoint: a {@link Qwen3OmniCaptioner} whose audio tower and mixture-of-experts
  * decoder have random weights and whose tokenizer holds each byte as a token, loaded through
  * {@link Qwen3OmniCaptioner#load(StateDictionary, JsonNode, Qwen3Tokenizer, String, double, int)}.
@@ -92,7 +103,8 @@ import java.util.stream.Collectors;
  *       the published checkpoint, 48 layers with the top four adapted.</li>
  * </ul>
  */
-public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTestFeatures {
+public class VerdictFineTuningTest extends TestSuiteBase
+		implements AllocationTestFeatures, CompilationMeasurementFeatures {
 
 	/** Width of the decoder's residual stream. */
 	private static final int DIM = 16;
@@ -236,6 +248,80 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	}
 
 	/**
+	 * The tuning holds no compiled labelling, embedding or scoring operation, and needs none: once
+	 * one example has been cached and scored, caching and scoring more of them, with another answer
+	 * and another length, compiles nothing beyond what encoding their clips alone compiles, whatever
+	 * the number of examples the figures are averaged over.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void laterExamplesReuseKernels() {
+		InstructionTuning tuning = tuning();
+		try (InstructionCache one = tuning.cache(List.of(example("loud", 440.0, 0.8, LOUD)))) {
+			InstructionEvaluation first = tuning.score(one, one);
+			List<InstructionExample> examples = List.of(
+					example("loud", 440.0, 0.8, LOUD), example("quiet", 440.0, 0.01, "no."));
+
+			CompilationMeasurement encoding = measureWarmCompilation("instructionTuning/encoding", () -> {
+				examples.forEach(example -> Destroyable.destroy(captioner().encode(example.getInputs())));
+				return null;
+			});
+			CompilationMeasurement warm = measureWarmCompilation("instructionTuning/warm", () -> {
+				try (InstructionCache two = tuning.cache(examples)) {
+					Assert.assertEquals(2, tuning.score(two, two).examples());
+				}
+				return null;
+			});
+
+			log("warmKernels=" + warm.getKernels() + " encodingKernels=" + encoding.getKernels());
+			Assert.assertEquals(encoding.getKernels(), warm.getKernels());
+			Assert.assertEquals(first, tuning.score(one, one));
+		} finally {
+			tuning.destroy();
+		}
+	}
+
+	/**
+	 * The verdict accuracy counts the examples whose verdict the decoder ranks highest at the end of
+	 * the prompt. Of two examples with the same prompt, one is given as its verdict the token the
+	 * logits of the decoder rank highest there, and the other a different one, so half are counted.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void highestRankedVerdictIsCounted() {
+		int vocabSize = captioner().getConfig().vocabSize;
+		InstructionTuning tuning = tuning();
+		InstructionExample asked = example("loud", 440.0, 0.8, LOUD);
+		int last = captioner().prompt(QUESTION, captioner().rows(asked.getInputs())).length - 1;
+		InstructionCache prompted = tuning.cache(List.of(asked));
+		int highest;
+		try (CompiledModel upper = tuning.getUpperModel().compile(false)) {
+			double[] logits = upper.forward(prompted.iterator().next().getInput())
+					.toArray(last * vocabSize, vocabSize);
+			highest = IntStream.range(0, vocabSize).reduce((a, b) -> logits[b] > logits[a] ? b : a).orElseThrow();
+		} finally {
+			prompted.destroy();
+			tuning.destroy();
+		}
+
+		int other = (highest + 1) % vocabSize;
+		InstructionTuning answering = new Qwen3OmniInstructionTuning(captioner(), SEQ_LEN, ADAPTED,
+				adapters(), LEARNING_RATE) {
+			@Override
+			protected int[] answer(InstructionExample example) {
+				return new int[] { example.getName().equals("highest") ? highest : other };
+			}
+		};
+		InstructionCache examples = answering.cache(List.of(
+				example("highest", 440.0, 0.8, LOUD), example("other", 440.0, 0.8, LOUD)));
+		try {
+			Assert.assertEquals(List.of(highest, other), examples.getVerdictTokens());
+			Assert.assertEquals(0.5, answering.score(examples, examples).verdictAccuracy(), 0.0);
+		} finally {
+			examples.destroy();
+			answering.destroy();
+		}
+	}
+
+	/**
 	 * Trained adapters saved as a bundle record the checkpoint, the layers and the provenance, and
 	 * loaded into a fresh tuning give the trained matrices at the single precision a bundle stores, and
 	 * the figures the trained tuning gives with the stored matrices; merged into the
@@ -311,7 +397,11 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 				split, LAYERS, split, adapters());
 		full.setParameterUpdate(capture(fullGradients));
 		upper.setParameterUpdate(capture(upperGradients));
-		upper.getAdapters().values().forEach(adapter -> fill(adapter.getLoraB(), 0.3));
+		Assert.assertEquals("each of the model's LoRA layers has its two matrices named",
+				2 * upper.getLoraLayers().size(), upper.getAdapterWeights().size());
+		Assert.assertEquals("and their matrices are all it trains",
+				upper.getAdapterWeights().size(), upper.getTrainableParameters().size());
+		upper.getLoraLayers().forEach(adapter -> fill(adapter.getLoraB(), 0.3));
 		full.loadAdapterWeights(new StateDictionary(upper.getAdapterWeights()));
 
 		PackedCollection embedded = embedded("loud", 440.0, 0.8, LOUD);
@@ -364,8 +454,8 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	public void cachedLabelsMarkTheAnswer() {
 		InstructionTuning tuning = tuning();
 		InstructionExample example = example("loud", 440.0, 0.8, LOUD);
-		int[] rows = captioner().rows(example.getClips());
-		int[] tokens = captioner().exchange(QUESTION, LOUD, rows);
+		int[] rows = captioner().rows(example.getInputs());
+		int[] tokens = exchange(LOUD, rows);
 		int promptLength = captioner().prompt(QUESTION, rows).length;
 		InstructionCache cache = tuning.cache(List.of(example));
 		try {
@@ -386,6 +476,39 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 		} finally {
 			cache.destroy();
 			tuning.destroy();
+		}
+	}
+
+	/**
+	 * The decoder's input for an example holds, at each position, the embedding table's row for its
+	 * token, except that the rows of the clip's encoding take the places of the audio placeholders,
+	 * in order, and every position after the sequence holds the row of token 0.
+	 */
+	@Test(timeout = 10 * 60000)
+	public void embeddingGathersTokenAndClipRows() {
+		InstructionExample example = example("loud", 440.0, 0.8, LOUD);
+		List<PackedCollection> encodings = captioner().encode(example.getInputs());
+		try {
+			int[] tokens = exchange(LOUD, captioner().rows(example.getInputs()));
+			int placeholder = 256 + Arrays.asList(MARKERS).indexOf("<|audio_pad|>");
+			double[] table = values(captioner().getDecoderWeights().require("model.embed_tokens.weight"));
+			double[] clip = values(encodings.get(0));
+			double[] expected = new double[SEQ_LEN * DIM];
+			int clipRow = 0;
+			for (int p = 0; p < SEQ_LEN; p++) {
+				boolean audio = p < tokens.length && tokens[p] == placeholder;
+				int row = audio ? clipRow++ : p < tokens.length ? tokens[p] : 0;
+				System.arraycopy(audio ? clip : table, row * DIM, expected, p * DIM, DIM);
+			}
+
+			Assert.assertEquals(clip.length / DIM, clipRow);
+			try (PackedCollection embedded = captioner().embed(tokens, encodings, SEQ_LEN)) {
+				Assert.assertEquals(new TraversalPolicy(1, SEQ_LEN, DIM), embedded.getShape());
+				Assert.assertArrayEquals(expected, values(embedded), 0.0);
+			}
+		} finally {
+			encodings.forEach(PackedCollection::destroy);
+			example.destroy();
 		}
 	}
 
@@ -422,6 +545,111 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	}
 
 	/**
+	 * An adapter bundle whose checkpoint, first adapted layer, rank and scale all match the tuning,
+	 * but which records no adapter configuration, is refused as incompatible rather than failing on
+	 * the configuration it lacks, and the refusal leaves the tuning's adapters untouched.
+	 *
+	 * @throws IOException if the bundle cannot be written
+	 */
+	@Test(timeout = 10 * 60000)
+	public void adaptersWithoutConfigurationAreRefused() throws IOException {
+		InstructionTuning tuning = tuning();
+		Path file = Files.createTempFile("unconfigured-adapter", ".pb");
+		try {
+			Map<String, PackedCollection> matrices = tuning.getUpperModel().getAdapterWeights();
+			Map<String, double[]> before = new HashMap<>();
+			matrices.forEach((name, matrix) -> before.put(name, values(matrix)));
+
+			Model.ModelMetadata metadata = Model.ModelMetadata.newBuilder()
+					.setModelType(ModelBundle.TYPE_LORA_ADAPTER)
+					.setBaseModelId(tuning.getBaseModelId())
+					.putConfig(InstructionTuning.FIRST_ADAPTED_LAYER, String.valueOf(LAYERS - ADAPTED))
+					.putConfig("rank", String.valueOf(RANK))
+					.putConfig("alpha", String.valueOf(ALPHA))
+					.build();
+			Files.write(file, Model.ModelBundle.newBuilder()
+					.setMetadata(metadata)
+					.setWeights(StateDictionary.encode(matrices))
+					.build().toByteArray());
+
+			try {
+				tuning.loadAdapter(file);
+				Assert.fail("Adapters without a configuration were loaded");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("no adapter configuration"));
+			}
+
+			matrices.forEach((name, matrix) -> Assert.assertArrayEquals(name, before.get(name), values(matrix), 0.0));
+		} finally {
+			Files.deleteIfExists(file);
+			tuning.destroy();
+		}
+	}
+
+	/**
+	 * Adapters that match the tuning's checkpoint, layers, rank and scale but wrap other projections
+	 * are refused, and the refusal names the projections of both and leaves the tuning's adapters
+	 * untouched. An example without a clip, which the captioner has no prompt for, is refused too.
+	 *
+	 * @throws IOException if the bundle cannot be written
+	 */
+	@Test(timeout = 10 * 60000)
+	public void otherTargetsAndMissingClipsAreRefused() throws IOException {
+		InstructionTuning tuning = tuning();
+		Path file = Files.createTempFile("other-targets-adapter", ".pb");
+		try {
+			Map<String, PackedCollection> matrices = tuning.getUpperModel().getAdapterWeights();
+			Map<String, double[]> before = values(matrices);
+			AdapterConfig other = new AdapterConfig().rank(RANK).alpha(ALPHA)
+					.targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV);
+			ModelBundle.forAdapter(matrices, other, tuning.getBaseModelId())
+					.config(InstructionTuning.FIRST_ADAPTED_LAYER, String.valueOf(LAYERS - ADAPTED)).save(file);
+
+			IllegalArgumentException refused = Assert.assertThrows(IllegalArgumentException.class,
+					() -> tuning.loadAdapter(file));
+			Assert.assertTrue(refused.getMessage(), refused.getMessage().contains(
+					"wrap " + other.getTargets() + ", not " + adapters().getTargets()));
+			matrices.forEach((name, matrix) -> Assert.assertArrayEquals(name, before.get(name), values(matrix), 0.0));
+
+			IllegalArgumentException silent = Assert.assertThrows(IllegalArgumentException.class,
+					() -> tuning.cache(List.of(new InstructionExample("silent", List.of(), QUESTION, LOUD))));
+			Assert.assertTrue(silent.getMessage(), silent.getMessage().contains("at least one clip"));
+		} finally {
+			Files.deleteIfExists(file);
+			tuning.destroy();
+		}
+	}
+
+	/**
+	 * Adapters that match the tuning's checkpoint, layers and projections but were trained at
+	 * another scale are refused, the refusal names the recorded and the expected scale, and the
+	 * tuning's adapters are left untouched.
+	 *
+	 * @throws IOException if the bundle cannot be written
+	 */
+	@Test(timeout = 10 * 60000)
+	public void otherScaleIsRefused() throws IOException {
+		InstructionTuning tuning = tuning();
+		Path file = Files.createTempFile("other-scale-adapter", ".pb");
+		try {
+			Map<String, PackedCollection> matrices = tuning.getUpperModel().getAdapterWeights();
+			Map<String, double[]> before = values(matrices);
+			AdapterConfig other = adapters().alpha(2 * ALPHA);
+			ModelBundle.forAdapter(matrices, other, tuning.getBaseModelId())
+					.config(InstructionTuning.FIRST_ADAPTED_LAYER, String.valueOf(LAYERS - ADAPTED)).save(file);
+
+			IllegalArgumentException refused = Assert.assertThrows(IllegalArgumentException.class,
+					() -> tuning.loadAdapter(file));
+			Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("scale " + (2 * ALPHA)));
+			Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("scale " + ALPHA));
+			matrices.forEach((name, matrix) -> Assert.assertArrayEquals(name, before.get(name), values(matrix), 0.0));
+		} finally {
+			Files.deleteIfExists(file);
+			tuning.destroy();
+		}
+	}
+
+	/**
 	 * Destroying a tuning that has trained releases the state its Adam update keeps for every
 	 * adapter matrix and the gradients its backward pass stores, along with the matrices. The rank
 	 * is 5, a factor no other size of the synthetic decoder has, so a block of exactly a matrix's
@@ -434,7 +662,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	public void destroyReleasesAdapterUpdateState() {
 		Qwen3OmniCaptioner shared = captioner();
 		Set<NativeRef<?>> baseline = allocatedBlocks();
-		InstructionTuning tuning = new InstructionTuning(shared, SEQ_LEN, ADAPTED,
+		InstructionTuning tuning = new Qwen3OmniInstructionTuning(shared, SEQ_LEN, ADAPTED,
 				adapters().rank(5), LEARNING_RATE);
 		Map<String, PackedCollection> matrices = tuning.getUpperModel().getAdapterWeights();
 		int matrixCount = matrices.size();
@@ -580,7 +808,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * @return the values of the encoding
 	 */
 	private double[] encodeOnce(Qwen3OmniCaptioner captioner, InstructionExample example) {
-		try (PackedCollection encoding = captioner.encode(example.getClips()).get(0)) {
+		try (PackedCollection encoding = captioner.encode(example.getInputs()).get(0)) {
 			return encoding.toArray();
 		}
 	}
@@ -707,7 +935,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * @param cache  cached examples
 	 */
 	private void assertMergedOverlayMatches(InstructionTuning tuning, InstructionCache cache) {
-		Qwen3MoeSequenceModel adapted = tuning.getUpperModel();
+		SequenceDecoderModel adapted = tuning.getUpperModel();
 		StateDictionary merged = adapted.mergedProjections();
 		StateDictionary decoder = captioner().getDecoderWeights();
 		Qwen3MoeSequenceModel plain = new Qwen3MoeSequenceModel(captioner().getConfig(), decoder.overlay(merged),
@@ -740,7 +968,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * @return the tuning
 	 */
 	private InstructionTuning tuning() {
-		return new InstructionTuning(captioner(), SEQ_LEN, ADAPTED, adapters(), LEARNING_RATE);
+		return new Qwen3OmniInstructionTuning(captioner(), SEQ_LEN, ADAPTED, adapters(), LEARNING_RATE);
 	}
 
 	/**
@@ -805,14 +1033,26 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 */
 	private PackedCollection embedded(String name, double pitch, double amplitude, String answer) {
 		InstructionExample example = example(name, pitch, amplitude, answer);
-		List<PackedCollection> encodings = captioner().encode(example.getClips());
+		List<PackedCollection> encodings = captioner().encode(example.getInputs());
 		try {
-			int[] tokens = captioner().exchange(QUESTION, answer, captioner().rows(example.getClips()));
+			int[] tokens = exchange(answer, captioner().rows(example.getInputs()));
 			return captioner().embed(tokens, encodings, SEQ_LEN);
 		} finally {
 			encodings.forEach(PackedCollection::destroy);
 			example.destroy();
 		}
+	}
+
+	/**
+	 * Returns the sequence of a toy example: the prompt for the question, then the answer.
+	 *
+	 * @param answer the answer
+	 * @param rows   the number of rows of each clip's encoding
+	 * @return the sequence's token ids
+	 */
+	private int[] exchange(String answer, int... rows) {
+		return IntStream.concat(IntStream.of(captioner().prompt(QUESTION, rows)),
+				IntStream.of(captioner().answer(answer))).toArray();
 	}
 
 	/**
