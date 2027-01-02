@@ -271,12 +271,15 @@ public class MaskedDiffusionConfig extends TransformerConfig {
 	 * {@link TransformerConfig#createWeights(double, double, Random)} does with the rotary base
 	 * {@link #ROPE_BASE} of the published model.
 	 *
+	 * <p>The {@code double} here is the standard deviation. The overload of the same signature on
+	 * {@link org.almostrealism.ml.CausalLanguageModelConfig} takes the rotary base instead, so code
+	 * written against one configuration must not pass its argument to the other.</p>
+	 *
 	 * @param std    standard deviation of the drawn weights
 	 * @param random the source of the drawn weights
 	 * @return the weights, under this configuration's keys
 	 */
 	public StateDictionary createWeights(double std, Random random) {
-		// TODO(review): CausalLanguageModelConfig.createWeights(double, Random) takes ropeBase, not std; align the sibling overloads.
 		return createWeights(ROPE_BASE, std, random);
 	}
 
