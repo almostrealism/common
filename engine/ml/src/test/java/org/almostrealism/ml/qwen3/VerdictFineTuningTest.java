@@ -621,6 +621,35 @@ public class VerdictFineTuningTest extends TestSuiteBase
 	}
 
 	/**
+	 * Adapters that match the tuning's checkpoint, layers and projections but were trained at
+	 * another scale are refused, the refusal names the recorded and the expected scale, and the
+	 * tuning's adapters are left untouched.
+	 *
+	 * @throws IOException if the bundle cannot be written
+	 */
+	@Test(timeout = 10 * 60000)
+	public void otherScaleIsRefused() throws IOException {
+		InstructionTuning tuning = tuning();
+		Path file = Files.createTempFile("other-scale-adapter", ".pb");
+		try {
+			Map<String, PackedCollection> matrices = tuning.getUpperModel().getAdapterWeights();
+			Map<String, double[]> before = values(matrices);
+			AdapterConfig other = adapters().alpha(2 * ALPHA);
+			ModelBundle.forAdapter(matrices, other, tuning.getBaseModelId())
+					.config(InstructionTuning.FIRST_ADAPTED_LAYER, String.valueOf(LAYERS - ADAPTED)).save(file);
+
+			IllegalArgumentException refused = Assert.assertThrows(IllegalArgumentException.class,
+					() -> tuning.loadAdapter(file));
+			Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("scale " + (2 * ALPHA)));
+			Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("scale " + ALPHA));
+			matrices.forEach((name, matrix) -> Assert.assertArrayEquals(name, before.get(name), values(matrix), 0.0));
+		} finally {
+			Files.deleteIfExists(file);
+			tuning.destroy();
+		}
+	}
+
+	/**
 	 * Destroying a tuning that has trained releases the state its Adam update keeps for every
 	 * adapter matrix and the gradients its backward pass stores, along with the matrices. The rank
 	 * is 5, a factor no other size of the synthetic decoder has, so a block of exactly a matrix's
