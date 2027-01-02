@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
 import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.streams.Semaphore;
@@ -38,6 +39,7 @@ import org.almostrealism.layers.Layer;
 import org.almostrealism.layers.LayerFeatures;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -97,7 +99,7 @@ import java.util.List;
  * @see Model#compile(boolean, boolean, OperationProfile)
  * @author Michael Murray
  */
-public class CompiledModel implements Destroyable, CodeFeatures {
+public class CompiledModel implements TrainableModel, CodeFeatures {
 	/**
 	 * Whether a compile without backpropagation establishes a {@link MemorySharingRegime} for
 	 * its forward pass, which shares the memory of transient buffers, such as layer outputs,
@@ -222,6 +224,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 *
 	 * @return the shape of the model output
 	 */
+	@Override
 	public TraversalPolicy getOutputShape() { return output.getShape(); }
 
 	/**
@@ -230,6 +233,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 *
 	 * @return the output collection
 	 */
+	@Override
 	public PackedCollection getOutput() { return output; }
 
 	/**
@@ -274,6 +278,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @param args      additional inputs for multi-input models
 	 * @return the completion of the pass, or {@code null} if nothing it issued remains in flight
 	 */
+	@Override
 	public Semaphore submitForward(Semaphore dependsOn, PackedCollection input, PackedCollection... args) {
 		inputs.get(0).set(input);
 		for (int i = 1; i < inputs.size(); i++) {
@@ -312,6 +317,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @param gradient  the gradient of the loss with respect to model output
 	 * @return the completion of the pass, or {@code null} if nothing it issued remains in flight
 	 */
+	@Override
 	public Semaphore submitBackward(Semaphore dependsOn, PackedCollection gradient) {
 		outputGradient.set(gradient);
 		return Submittable.of(backward).submit(dependsOn);
@@ -341,6 +347,11 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * <p>The {@link #getMemorySharingRegime() memory sharing regime}, when there is one, is
 	 * released too, and the buffers it shared are left without memory, to be replaced by their
 	 * owners when they are needed again.</p>
+	 *
+	 * <p>The {@link #getOutput() output} and the gradient with respect to the input, which the
+	 * compile allocated for this model alone, are released, so a result still needed afterwards
+	 * is copied out before this call. The source model may be destroyed before or after this
+	 * one.</p>
 	 */
 	@Override
 	public void destroy() {
@@ -348,6 +359,8 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 		Destroyable.destroy(backward);
 		Destroyable.destroy(memorySharing);
 		Destroyable.destroy(retainedMemory);
+		Destroyable.destroy(output);
+		Destroyable.destroy(inputGradient);
 	}
 
 	/**
@@ -385,10 +398,12 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * activations a backward pass reads, for example) while it is in use. While the returned
 	 * model is in use, the model it was compiled from cannot be compiled again: a later push of a
 	 * layer whose output is shared throws. The returned model owns the regime; a compile that
-	 * throws releases it before the exception propagates, and also restores the receptors this
-	 * compile attached to the last forward cell and, when the input gradient is returned, to the
-	 * first backward cell, releasing the output buffers they wrote into, so the model can be
-	 * compiled again without running the failed compile's receivers.</p>
+	 * throws releases it, and the output buffers it allocated, before the exception propagates.</p>
+	 *
+	 * <p>The receptors that deliver the output and the input gradient are attached to the last
+	 * forward cell and the first backward cell only while the passes are built. However the compile
+	 * ends, those cells are left with the receptors they had before it, so no other compile of the
+	 * same model writes into the collections of this one.</p>
 	 *
 	 * <p>A compile without backpropagation turns off the input tracking of the model's layers,
 	 * releasing their input buffers. A compile with backpropagation turns it on again (unless
@@ -417,42 +432,38 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 
 		InputContainer outputGradient = new InputContainer(model.lastBlock().getOutputShape());
 
-		PackedCollection output = new PackedCollection(model.lastBlock().getOutputShape());
-		Receptor<PackedCollection> outputReceptor = out ->
-				Ops.o().a("Model Forward Output", Ops.o().p(output), out);
-
-		// Chain with existing receptor if one was set (e.g., via andThen() for cache writes)
 		Cell<PackedCollection> lastForward = model.lastBlock().getForward();
 		Receptor<PackedCollection> existingReceptor = lastForward.getReceptor();
-		if (existingReceptor != null) {
-			lastForward.setReceptor(Receptor.to(existingReceptor, outputReceptor));
-		} else {
-			lastForward.setReceptor(outputReceptor);
-		}
-
-		PackedCollection gradOut;
 		Cell<PackedCollection> firstBackward = returnGradient ? model.firstBlock().getBackward() : null;
 		Receptor<PackedCollection> existingBackwardReceptor = returnGradient ? firstBackward.getReceptor() : null;
 
-		if (returnGradient) {
-			gradOut = new PackedCollection(model.firstBlock().getInputShape());
-			firstBackward.setReceptor(out ->
-					Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out));
-		} else {
-			gradOut = null;
-		}
-
-		if (!backprop) {
-			model.setInputTracking(false);
-		} else if (Layer.ioTracking) {
-			model.setInputTracking(true);
-		}
+		PackedCollection output = new PackedCollection(model.lastBlock().getOutputShape());
+		PackedCollection gradOut = returnGradient ? new PackedCollection(model.firstBlock().getInputShape()) : null;
 
 		boolean share = !backprop && enableMemorySharing && !model.isLayerOutputsRetained();
 		MemorySharingRegime memorySharing = null;
 		MemorySharingRegime retainedMemory = null;
 
 		try {
+			// Chain with existing receptor if one was set (e.g., via andThen() for cache writes)
+			Receptor<PackedCollection> outputReceptor = out ->
+					Ops.o().a("Model Forward Output", Ops.o().p(output), out);
+			lastForward.setReceptor(existingReceptor == null ? outputReceptor :
+					Receptor.to(existingReceptor, outputReceptor));
+
+			if (returnGradient) {
+				Receptor<PackedCollection> gradientReceptor = out ->
+						Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out);
+				firstBackward.setReceptor(existingBackwardReceptor == null ? gradientReceptor :
+						Receptor.to(existingBackwardReceptor, gradientReceptor));
+			}
+
+			if (!backprop) {
+				model.setInputTracking(false);
+			} else if (Layer.ioTracking) {
+				model.setInputTracking(true);
+			}
+
 			List<Cell<PackedCollection>> cells = model.forward();
 			OperationList forward = new OperationList("CompiledModel Forward", model.getComputeRequirements());
 			for (int i = cells.size() - 1; i >= 0; i--) {
@@ -492,20 +503,16 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 
 			CompiledModel compiled = new CompiledModel(inputs, output, setup, p.get(),
 					outputGradient, gradOut, q == null ? null : q.get(), memorySharing, retainedMemory);
+
 			compiled.reset();
 			return compiled;
 		} catch (RuntimeException | Error e) {
-			if (memorySharing != null) memorySharing.destroy();
-			if (retainedMemory != null) retainedMemory.destroy();
-			lastForward.setReceptor(existingReceptor);
-			output.destroy();
-
-			if (returnGradient) {
-				firstBackward.setReceptor(existingBackwardReceptor);
-				gradOut.destroy();
-			}
-
+			List<Destroyable> partial = Arrays.asList(memorySharing, retainedMemory, output, gradOut);
+			partial.forEach(created -> Try.runAfterFailure(e, () -> Destroyable.destroy(created)));
 			throw e;
+		} finally {
+			lastForward.setReceptor(existingReceptor);
+			if (returnGradient) firstBackward.setReceptor(existingBackwardReceptor);
 		}
 	}
 

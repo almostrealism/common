@@ -39,7 +39,6 @@ import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
@@ -501,7 +500,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * the output or the arguments of an invocation, so a snapshot rebuilt because they changed
 	 * carries both over from the previous snapshot rather than compiling and evaluating them
 	 * again. An operation evaluated into a different destination on every invocation would
-	 * otherwise allocate a new copy of each constant argument every time.</p>
+	 * otherwise allocate a new copy of each constant argument every time. A constant released since
+	 * it was evaluated is the exception: it is evaluated again, whether or not the output and the
+	 * arguments changed.</p>
 	 *
 	 * @param output Output {@link MemoryBank} to write results into; may be null for operations without output
 	 * @param args Positional arguments passed at evaluation time
@@ -730,7 +731,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * arguments, runs the kernel size it runs with no output ({@link #createOutput}): when
 	 * {@link #inferKernelSize} accepts the output and arrives at that size. An output that does
 	 * not match the batch the arguments carry, or arguments whose supplied size cannot be
-	 * batched, are rejected by that inference, and the answer is then {@code false}.
+	 * batched, are rejected by that inference, and the answer is then {@code false}. So is the
+	 * answer for an output with fewer elements than the kernel size, which the inference lets
+	 * through when its count is one although the kernel would write past its end.
 	 *
 	 * @param output the output, as the invocation would receive it
 	 * @param args   the positional arguments of the invocation
@@ -740,7 +743,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		if (!(output instanceof MemoryBank)) return false;
 
 		try {
-			return inferKernelSize((MemoryBank) output, args) == ownKernelSize(args);
+			long kernelSize = inferKernelSize((MemoryBank) output, args);
+			return kernelSize == ownKernelSize(args) && kernelSize <= ((MemoryBank) output).getMemLength();
 		} catch (IllegalArgumentException e) {
 			return false;
 		}
@@ -814,7 +818,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 *
 	 * <p>Each argument's {@link StreamingEvaluable} is requested with {@code dependsOn} when
 	 * {@link StreamingEvaluable#isDispatchBacked()} reports, on the <em>pre-wrap</em> evaluable
-	 * (the value in {@code kernelArgEvaluables}, before {@code async()}/{@code async(Executor)}
+	 * ({@link PreparedArguments#getEvaluable(int)}, before {@code async()}/{@code async(Executor)}
 	 * wraps it), that it orders its own work after a supplied dependency — chaining through the
 	 * provider for a device dispatch, or waiting on a worker thread before reading memory
 	 * otherwise. An argument whose pre-wrap evaluable is not itself a {@link StreamingEvaluable}
@@ -904,16 +908,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return the fully configured process details ready for execution
 	 */
 	protected AcceleratedProcessDetails construct(PreparedArguments prepared, Semaphore dependsOn) {
-		Evaluable kernelArgEvaluables[] = prepared.kernelArgEvaluables;
-		MemoryData kernelArgs[] = new MemoryData[arguments.size()];
-
-		for (int i = 0; i < kernelArgs.length; i++) {
-			if (prepared.kernelArgs[i] != null) kernelArgs[i] = prepared.kernelArgs[i];
-		}
+		MemoryData kernelArgs[] = prepared.copyKernelArguments();
 
 		// Fresh per construction, so each delivers to the details built here (see this method's javadoc)
 		StreamingEvaluable asyncEvaluables[] = new StreamingEvaluable[arguments.size()];
-		int size = Math.toIntExact(prepared.kernelSize);
+		int size = Math.toIntExact(prepared.getKernelSize());
 
 		// The details exist first, so that they create their own temporary destinations
 		AcceleratedProcessDetails details = new AcceleratedProcessDetails(kernelArgs, size,
@@ -930,18 +929,18 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			if (kernelArgs[i] != null) continue i;
 
 			// A fixed value is bound directly (see this method's javadoc)
-			kernelArgs[i] = fixedArgument(kernelArgEvaluables[i], prepared.args);
+			kernelArgs[i] = fixedArgument(prepared.getEvaluable(i), prepared.getArguments());
 			if (kernelArgs[i] != null) continue i;
 
 			// Determine if the argument can be evaluated immediately,
 			// or if its evaluation may actually depend on the kernel
 			// size and hence it needs to be evaluated later using
 			// Evaluable::into to target a destination of the correct size
-			if (kernelArgEvaluables[i] instanceof HardwareEvaluable) {
+			if (prepared.getEvaluable(i) instanceof HardwareEvaluable) {
 				// There is no need to attempt kernel evaluation if
 				// HardwareEvaluable will not support it
-				evaluateAhead[i] = !((HardwareEvaluable<?>) kernelArgEvaluables[i]).isKernel();
-			} else if (kernelArgEvaluables[i] instanceof MemoryDataDestination) {
+				evaluateAhead[i] = !((HardwareEvaluable<?>) prepared.getEvaluable(i)).isKernel();
+			} else if (prepared.getEvaluable(i) instanceof MemoryDataDestination) {
 				// Kernel evaluation is not necessary, but it is preferable to
 				// leverage MemoryDataDestination::createDestination anyway
 				evaluateAhead[i] = false;
@@ -953,8 +952,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			}
 
 			if (evaluateAhead[i]) {
-				Evaluable evaluable = kernelArgEvaluables[i];
-				MemoryData destination = details.createTemporaryDestinationFor(evaluable, prepared.args);
+				Evaluable evaluable = prepared.getEvaluable(i);
+				MemoryData destination = details.createTemporaryDestinationFor(evaluable, prepared.getArguments());
 				if (destination != null) evaluable = evaluable.into(destination);
 
 				dispatchBacked[i] = evaluable instanceof StreamingEvaluable &&
@@ -979,7 +978,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		 * enablePortableResults).
 		 */
 		List<Runnable> leases = null;
-		boolean outputEscapes = enablePortableResults && prepared.output == null;
+		boolean outputEscapes = enablePortableResults && prepared.getOutput() == null;
 
 		for (int i = 0; i < arguments.size(); i++) {
 			if (kernelArgs[i] != null || asyncEvaluables[i] != null) continue;
@@ -988,7 +987,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 			if (enableDestinationReuse && (i != outputArgIndex || !outputEscapes)) {
 				DestinationSlot slot = destinationSlot(i);
-				Evaluable allocator = kernelArgEvaluables[i];
+				Evaluable allocator = prepared.getEvaluable(i);
 				result = slot.acquire(size,
 						s -> (MemoryData) allocator.createDestination(s));
 
@@ -998,15 +997,15 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				}
 			}
 
-			if (result == null && i == outputArgIndex && prepared.output == null) {
+			if (result == null && i == outputArgIndex && prepared.getOutput() == null) {
 				// See this method's javadoc: only an output with no caller destination escapes
-				result = Heap.addCreatedMemory((MemoryData) kernelArgEvaluables[i].createDestination(size));
+				result = Heap.addCreatedMemory((MemoryData) prepared.getEvaluable(i).createDestination(size));
 			} else if (result == null) {
-				result = details.createTemporaryDestination(kernelArgEvaluables[i], size);
+				result = details.createTemporaryDestination(prepared.getEvaluable(i), size);
 			}
 
-			Evaluable sized = kernelArgEvaluables[i].into(result);
-			kernelArgs[i] = fixedArgument(sized, prepared.args);
+			Evaluable sized = prepared.getEvaluable(i).into(result);
+			kernelArgs[i] = fixedArgument(sized, prepared.getArguments());
 			if (kernelArgs[i] != null) continue;
 
 			asyncEvaluables[i] = selectAsyncEvaluable(sized, direct, i, details);
@@ -1038,9 +1037,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			Semaphore argDependsOn = dispatchBacked[i] ? dependsOn : null;
 
 			if (direct[i]) {
-				asyncEvaluables[i].request(prepared.args, argDependsOn, result(i, details));
+				asyncEvaluables[i].request(prepared.getArguments(), argDependsOn, result(i, details));
 			} else {
-				asyncEvaluables[i].request(prepared.args, argDependsOn);
+				asyncEvaluables[i].request(prepared.getArguments(), argDependsOn);
 			}
 		}
 
@@ -1140,92 +1139,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			executor.execute(r);
 		} else {
 			r.run();
-		}
-	}
-
-	/**
-	 * Immutable snapshot of the argument state prepared for one combination of
-	 * output and positional arguments.
-	 *
-	 * <p>An instance is only created once every argument slot has been fully
-	 * resolved, so any consumer can rely on the invariant that each slot holds
-	 * either a pre-resolved {@link MemoryData} in {@link #kernelArgs} or an
-	 * {@link Evaluable} in {@link #kernelArgEvaluables} (slots whose argument
-	 * variable is absent hold the pre-resolved null). Because the snapshot is
-	 * immutable, a construction that overlaps with the preparation of different
-	 * arguments — from another thread, or from an argument evaluation that
-	 * reenters the same operation — always observes consistent state.</p>
-	 */
-	protected static class PreparedArguments {
-		/** The output {@link MemoryBank} this snapshot was prepared for. */
-		private final MemoryBank output;
-		/** The positional arguments this snapshot was prepared for. */
-		private final Object args[];
-		/** Resolved kernel size (number of parallel work items). */
-		private final long kernelSize;
-		/** Pre-resolved {@link MemoryData} instances for each kernel argument slot. */
-		private final MemoryData kernelArgs[];
-		/** {@link Evaluable} instances for kernel arguments that could not be statically resolved. */
-		private final Evaluable kernelArgEvaluables[];
-
-		/**
-		 * Captures a fully resolved argument snapshot.
-		 *
-		 * @param output Output {@link MemoryBank} the snapshot was prepared for; may be null
-		 * @param args Positional arguments the snapshot was prepared for
-		 * @param kernelSize Resolved kernel size for the invocation
-		 * @param kernelArgs Pre-resolved {@link MemoryData} for each argument slot
-		 * @param kernelArgEvaluables {@link Evaluable} for each argument slot not covered by kernelArgs
-		 */
-		private PreparedArguments(MemoryBank output, Object args[], long kernelSize,
-								  MemoryData kernelArgs[], Evaluable kernelArgEvaluables[]) {
-			this.output = output;
-			this.args = args;
-			this.kernelSize = kernelSize;
-			this.kernelArgs = kernelArgs;
-			this.kernelArgEvaluables = kernelArgEvaluables;
-		}
-
-		/**
-		 * Returns true if this snapshot was prepared for exactly the given output
-		 * and argument identities.
-		 *
-		 * @param output Output {@link MemoryBank} for the invocation being prepared
-		 * @param args Positional arguments for the invocation being prepared
-		 * @return True if this snapshot can be reused for the invocation
-		 */
-		protected boolean matches(MemoryBank output, Object args[]) {
-			return output == this.output &&
-					Arrays.equals(args, this.args, (a, b) -> a == b ? 0 : 1);
-		}
-
-		/**
-		 * Returns the {@link Evaluable} this snapshot resolved an argument slot with. It does not
-		 * depend on the output or the arguments of an invocation, so a snapshot prepared for a
-		 * different output or different arguments carries it over instead of resolving it again.
-		 *
-		 * @param index the argument slot
-		 * @return the evaluable, or null if the slot was resolved without one
-		 */
-		protected Evaluable getEvaluable(int index) {
-			return kernelArgEvaluables[index];
-		}
-
-		/**
-		 * Returns the value this snapshot evaluated for a constant argument slot: the value of
-		 * the slot's {@link #getEvaluable(int) evaluable}, which a snapshot carrying that
-		 * evaluable over also carries over. A constant does not depend on the output or the
-		 * arguments of an invocation, so a snapshot prepared for a different output or different
-		 * arguments reuses it instead of evaluating it again, which would allocate a new copy of
-		 * it on every invocation whose output changes.
-		 *
-		 * @param index the argument slot
-		 * @return the constant value, or null if this snapshot resolved the slot without
-		 *         evaluating its evaluable
-		 */
-		protected MemoryData getConstant(int index) {
-			// Known limitation: a constant destroyed since it was evaluated (e.g. by a Heap stage exit) is carried over rather than re-evaluated
-			return kernelArgEvaluables[index] == null ? null : kernelArgs[index];
 		}
 	}
 
@@ -1354,16 +1267,25 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Destroys the destination buffers held by this factory's reuse slots. Called when
-	 * the owning operation is destroyed; a buffer still leased to an in-flight
-	 * invocation is left for garbage collection rather than destroyed underneath it.
+	 * Destroys the destination buffers held by this factory's reuse slots and the constant
+	 * argument values of the prepared snapshot. Called when the owning operation is destroyed; a
+	 * buffer still leased to an in-flight invocation is left for garbage collection rather than
+	 * destroyed underneath it.
+	 *
+	 * <p>The snapshot releases its own constants ({@link PreparedArguments#destroy()}). A snapshot
+	 * that was discarded earlier, by {@link #reset()} or {@link #setEvaluator}, is not destroyed:
+	 * an invocation in flight at the time may still read its constants, so they too are left for
+	 * garbage collection.</p>
 	 */
 	public void destroy() {
 		DestinationSlot[] slots;
+		PreparedArguments snapshot;
 
 		synchronized (this) {
 			slots = destinationSlots;
 			destinationSlots = null;
+			snapshot = prepared;
+			prepared = null;
 		}
 
 		if (slots != null) {
@@ -1371,6 +1293,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				slot.destroy();
 			}
 		}
+
+		if (snapshot != null) snapshot.destroy();
 	}
 
 	/**

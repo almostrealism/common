@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -622,9 +623,10 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Indexes a file the library has just been given under its content identifier,
 	 * so a content lookup finds it before the next full {@link #refresh()}, which
-	 * for a large library is many minutes away. An unreadable file indexes nothing.
-	 * The file is identified by the bytes it holds now, never by what was cached for its
-	 * path, so a caller that has just written or replaced it need not forget it first.
+	 * for a large library is many minutes away. The file is identified by its current
+	 * bytes, never by an identity cached for its path before it was given, so a caller
+	 * placing new content at a path that held other content need not forget the path
+	 * first. An unreadable file indexes nothing, and the index stops recording it.
 	 *
 	 * @param file the file just added to the library
 	 * @return the content identifier it was indexed under, or {@code null} if none
@@ -840,7 +842,11 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @param filePath   the filesystem path to the audio file
 	 * @param persistent whether to mark the entry as persistent
-	 * @return the completed WaveDetails
+	 * @return the completed WaveDetails, or {@code null} if the file cannot be analysed or
+	 *         the wait is interrupted (see {@link #getDetailsForFile(String, boolean)},
+	 *         which reports a file that cannot be analysed as a failure)
+	 * @throws CancellationException if the library is {@link #stop(int) stopped} while the
+	 *                               file is still waiting to be analysed
 	 */
 	public WaveDetails getDetailsForFileAwait(String filePath, boolean persistent) {
 		try {
@@ -1099,10 +1105,23 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @param details    the details to find matches for
 	 * @param candidates how many nearest items to score
 	 * @param excluded   identifiers of items to leave out
-	 * @return a map from item identifiers to similarity scores
+	 * @return a map from item identifiers to similarity scores, empty only if no item that
+	 *         is not excluded can be compared with the details
 	 */
 	public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates, Set<String> excluded) {
 		return new SimilaritySearch(this).nearest(details, candidates, excluded);
+	}
+
+	/**
+	 * Returns whether this library's factory can describe a clip yet
+	 * ({@link WaveDetailsFactory#forClip(WaveDataProvider)}): describing needs the factory's
+	 * feature provider, which may not be configured until a feature model has loaded. Checking
+	 * this first tells a library that is not ready apart from a clip that cannot be read.
+	 *
+	 * @return true if a feature provider is configured to describe clips with
+	 */
+	public boolean canDescribeClips() {
+		return factory.getFeatureProvider() != null;
 	}
 
 	/**
@@ -1171,7 +1190,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * when all similarity jobs have finished.</p>
 	 *
 	 * @param statusCallback optional callback for progress messages (may be null)
-	 * @return a future that completes when all similarity jobs are done
+	 * @return a future that completes when all similarity jobs are done, or exceptionally
+	 *         when the library is stopped while they are waiting. A library that has already
+	 *         stopped refuses the jobs, and the future completes at once with nothing computed.
 	 */
 	public CompletableFuture<Void> submitSimilarityJobs(Consumer<String> statusCallback) {
 		List<String> ids = new ArrayList<>(completeIdentifiers);
@@ -1193,13 +1214,11 @@ public class AudioLibrary implements ConsoleFeatures {
 			submitJob(job);
 		}
 
-		CompletableFuture<Void> future = new CompletableFuture<>();
 		WaveDetailsJob sentinel = new WaveDetailsJob(
 				j -> null, null, false, -1.0);
-		sentinel.getFuture().thenRun(() -> future.complete(null));
 		submitJob(sentinel);
 
-		return future;
+		return sentinel.getFuture().thenRun(() -> { });
 	}
 
 	/**
@@ -1270,8 +1289,10 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Stops the background analysis executor, first resuming a paused worker (which would
 	 * otherwise wait inside its taken job until interrupted), then waiting up to the given
-	 * number of seconds for the job in flight. If it does not finish in time the worker is
-	 * interrupted and this waits that long again. The store is flushed either way. Stopping
+	 * number of seconds for the job in flight. The jobs still waiting are cancelled, so
+	 * every future for their details ends. If the job in flight does not finish in time
+	 * the worker is interrupted and this waits that long again. The store is flushed
+	 * either way. Stopping
 	 * a stopped library only flushes again. When this returns {@code false}, a job that
 	 * ignored the interrupt may still {@code put} a record, so the store must stay open.
 	 * Details asked for once the library has begun to stop (and until it is

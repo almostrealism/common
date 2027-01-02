@@ -823,6 +823,11 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * {@link #deferred} is keyed by address: a stale reference whose address now belongs to a
 	 * new block that a kernel holds would otherwise be deferred in that block's place.</p>
 	 *
+	 * <p>A collected request that finds the kernel finished before the sweep does completes the
+	 * release already held back for that reference, under the origin of the request that was held
+	 * back ({@link #takeHeldBackOrigin}): memory its owner asked to release was not leaked,
+	 * whichever thread frees it.</p>
+	 *
 	 * @param ref    Native reference to the memory block to deallocate
 	 * @param origin where the release request came from
 	 */
@@ -830,7 +835,21 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 		if (origin == ReleaseOrigin.COLLECTED && ref.isFreed()) return;
 		if (deferIfInUse(ref, origin)) return;
 
-		releaseNow(ref, origin);
+		releaseNow(ref, origin == ReleaseOrigin.COLLECTED ? takeHeldBackOrigin(ref) : origin);
+	}
+
+	/**
+	 * Takes over the release held back for the given reference, if there is one, so that the
+	 * sweep no longer attempts it, and returns the origin of the request that was held back.
+	 *
+	 * @param ref the reference the collector has reported
+	 * @return the origin of the release taken over, or {@link ReleaseOrigin#COLLECTED} if none
+	 *         was held back for this reference
+	 */
+	private ReleaseOrigin takeHeldBackOrigin(NativeRef<T> ref) {
+		DeferredRelease<T> held = deferred.get(ref.getAddress());
+		boolean taken = held != null && held.ref() == ref && deferred.remove(ref.getAddress(), held);
+		return taken ? held.origin() : ReleaseOrigin.COLLECTED;
 	}
 
 	/**

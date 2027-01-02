@@ -835,9 +835,11 @@ public abstract class PdslNode implements Tree<PdslNode> {
 	 *
 	 * <p>The body is built once for each member of the group, in the group's order, with the
 	 * member bound to {@code name}. The number of repetitions is the number of members the data
-	 * holds, and the body has no index to compute with: each repetition differs from the others
-	 * only in the weights it reads. That keeps the text the same shape as a diagram of the
-	 * model, which draws the stack as one box repeated.</p>
+	 * holds. A repetition differs from the others in the weights it reads and, when the statement
+	 * names an index ({@code stack weights.model.layers as layer, i { body }}), in the member's
+	 * zero-based position, which locates per-member state such as a slice of a cache. That keeps
+	 * the text the same shape as a diagram of the model, which draws the stack as one box
+	 * repeated.</p>
 	 */
 	public static class StackStatement extends Statement {
 		/** The weight group whose members the body is repeated over. */
@@ -845,6 +847,9 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 		/** The name each repetition binds its member to. */
 		private final String name;
+
+		/** The name each repetition binds the position of its member to, or {@code null} for none. */
+		private final String index;
 
 		/** Statements forming the repeated body. */
 		private final List<Statement> body;
@@ -854,14 +859,17 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		 *
 		 * @param group  The weight group expression
 		 * @param name   The member name
+		 * @param index  The name of the member's position, or {@code null} when the body has none
 		 * @param body   The repeated body
 		 * @param line   Source line number
 		 * @param column Source column number
 		 */
-		public StackStatement(Expression group, String name, List<Statement> body, int line, int column) {
+		public StackStatement(Expression group, String name, String index, List<Statement> body,
+							  int line, int column) {
 			super(line, column);
 			this.group = group;
 			this.name = name;
+			this.index = index;
 			this.body = body;
 		}
 
@@ -870,6 +878,12 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 		/** Returns the name each repetition binds its member to. */
 		public String getName() { return name; }
+
+		/**
+		 * Returns the name each repetition binds the zero-based position of its member to, in the
+		 * group's member order, or {@code null} when the statement names none.
+		 */
+		public String getIndex() { return index; }
 
 		/** Returns the repeated body. */
 		public List<Statement> getBody() { return body; }

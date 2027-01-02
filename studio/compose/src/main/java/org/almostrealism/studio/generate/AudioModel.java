@@ -172,11 +172,19 @@ public class AudioModel {
 	}
 
 	/**
-	 * Adds an audio condition file path if not already present.
+	 * Adds an audio condition file path if not already present. A null or blank
+	 * value identifies no file and is never a condition ({@link #hasAudioCondition()}),
+	 * so it is refused rather than listed: a caller holding a sound it could not
+	 * identify must report that, not add it.
 	 *
 	 * @param condition the path to the audio condition file
+	 * @throws IllegalArgumentException if {@code condition} is null or blank
 	 */
 	public void addAudioCondition(String condition) {
+		if (condition == null || condition.isBlank()) {
+			throw new IllegalArgumentException("An audio condition must identify a file");
+		}
+
 		if (audioConditions == null) audioConditions = new ArrayList<>();
 		if (audioConditions.contains(condition)) return;
 		audioConditions.add(condition);

@@ -90,6 +90,42 @@ public interface WaveDataProvider extends AudioDataProvider, Supplier<WaveData>,
 	String getKey();
 
 	/**
+	 * Returns the path of the audio file whose whole content this provider supplies,
+	 * as a {@link PathResource} does.
+	 *
+	 * <p>A provider whose audio is not one whole file (generated audio, or a
+	 * {@link #getDelegate() slice} of another provider) has no such path. Unlike
+	 * {@link #getKey()}, which every provider has, this is never a key made up for
+	 * audio that is not a file.</p>
+	 *
+	 * @return the file's path, or {@code null} if this provider does not supply one whole file
+	 */
+	default String getResourcePath() {
+		return null;
+	}
+
+	/**
+	 * Returns the provider this one supplies a slice of, when its audio is a
+	 * range of frames taken from another provider's audio. The range starts at
+	 * {@link #getDelegateOffset()} and is {@link #getCountLong()} frames long.
+	 *
+	 * @return the provider sliced, or {@code null} if this provider is not a slice of another
+	 */
+	default WaveDataProvider getDelegate() {
+		return null;
+	}
+
+	/**
+	 * Returns the frame of the {@link #getDelegate() delegate}'s audio at which
+	 * this provider's audio starts.
+	 *
+	 * @return the starting frame within the delegate, or 0 if this provider is not a slice
+	 */
+	default int getDelegateOffset() {
+		return 0;
+	}
+
+	/**
 	 * Returns the number of frames for the given playback rate and target sample rate.
 	 * If the provider's sample rate matches {@code sampleRate}, delegates to
 	 * {@link #getCount(double)}; otherwise adjusts the playback rate to account for resampling.
@@ -151,14 +187,24 @@ public interface WaveDataProvider extends AudioDataProvider, Supplier<WaveData>,
 	/**
 	 * Returns audio data resampled to the target sample rate if necessary.
 	 *
+	 * <p>At this provider's {@link #getSampleRate() own rate} the result is the shared data
+	 * {@link #get()} returns, which the caller must not destroy. At any other rate it is a new
+	 * copy made for this call, which belongs to the caller and may be destroyed once it is no
+	 * longer needed. An implementation that overrides this method keeps both guarantees.</p>
+	 *
+	 * <p>The source is loaded before anything is resampled, so a source that cannot be read
+	 * fails, or supplies no audio, exactly as {@link #get()} does, whatever rate is asked for.</p>
+	 *
 	 * @param sampleRate desired output sample rate in Hz
-	 * @return WaveData at the given sample rate
+	 * @return WaveData at the given sample rate, or {@code null} if there is no audio
 	 */
 	default WaveData get(int sampleRate) {
-		if (getSampleRate() == sampleRate || getSampleRate() <= 0) {
+		WaveData source = get();
+
+		if (source == null || getSampleRate() == sampleRate || getSampleRate() <= 0) {
 			// A source with no usable sample rate (e.g. an unreadable file) has
 			// nothing to resample; return its native data rather than dividing by it.
-			return get();
+			return source;
 		} else if (getChannelCount() == 1) {
 			return new WaveData(getChannelData(0, 1.0, sampleRate), sampleRate);
 		}
@@ -191,7 +237,8 @@ public interface WaveDataProvider extends AudioDataProvider, Supplier<WaveData>,
 
 	/**
 	 * Returns raw PCM data for the specified channel at the given playback rate
-	 * at the provider's native sample rate.
+	 * at the provider's native sample rate. At a playback rate of 1.0 the result may share
+	 * the provider's memory; at any other rate it is newly allocated.
 	 *
 	 * @param channel      channel index (0-based)
 	 * @param playbackRate relative playback rate (1.0 = normal speed)

@@ -31,7 +31,7 @@ import java.util.Iterator;
 import java.util.List;
 
 /**
- * Finds the MPEG-1 audio frames in an MP3 file by walking frame headers,
+ * Finds the MPEG audio frames in an MP3 file by walking frame headers,
  * without decoding any audio.
  *
  * <p>A leading ID3v2 tag is skipped. A valid header right after it (or at
@@ -68,24 +68,16 @@ import java.util.List;
  * in the file is read, which costs one pass over the file with no decoding — the
  * same order of work as hashing the file for its content identity.</p>
  *
- * <p>Only MPEG-1 streams (32, 44.1 and 48 kHz) are accepted, because that is
- * what the decoder reads; MPEG-2 and MPEG-2.5 streams and free-format bitrates
- * are reported as unreadable.</p>
+ * <p>MPEG-1 streams (32, 44.1 and 48 kHz, layers I to III) and layer III
+ * MPEG-2 and MPEG-2.5 streams (8 to 24 kHz) are accepted, the streams
+ * {@link Mp3FileDecoder} decodes (see {@link MpegHeader}); layers I and II of
+ * MPEG-2 and MPEG-2.5 and free-format bitrates are reported as unreadable.</p>
  */
 final class MpegFrameScanner {
-	/** Bitrates in kbit/s for MPEG-1, indexed by layer index (0 = layer I) then bitrate index. */
-	private static final int[][] BITRATES = {
-			{ 0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448 },
-			{ 0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384 },
-			{ 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 } };
-
-	/** MPEG-1 sample rates, indexed by the 2-bit rate code. */
-	private static final int[] SAMPLE_RATES = { 44100, 48000, 32000 };
-
-	/** Bits of a header that must match between frames of one stream: sync, version, layer and rate. */
-	private static final int CONSISTENT_BITS = 0xFFFE0C00;
-
-	/** Length in bytes of the longest MPEG-1 frame (layer II at 384 kbit/s and 32 kHz, padded). */
+	/**
+	 * Length in bytes of the longest readable frame (MPEG-1 layer II at 384 kbit/s
+	 * and 32 kHz, padded); MPEG-2 and MPEG-2.5 layer III frames are at most 1441.
+	 */
 	private static final int MAX_FRAME_LENGTH = 1729;
 
 	/** Length in bytes of an ID3v1 tag, which always ends the file. */
@@ -109,16 +101,15 @@ final class MpegFrameScanner {
 	 * @param file the file
 	 * @param name the file name, for messages
 	 * @return the frames found
-	 * @throws IOException if the file cannot be read or no MPEG-1 audio frame is found
+	 * @throws IOException if the file cannot be read or no readable MPEG audio frame is found
 	 */
 	static Scan scan(Path file, String name) throws IOException {
 		try (Window data = new Window(file)) {
 			long start = Math.max(0, Math.min(data.id3v2Extent(0), data.length()));
 			long first = findFirstFrame(data, start);
-			if (first < 0) throw new IOException("No MPEG-1 audio frames found in " + name);
+			if (first < 0) throw new IOException("No readable MPEG audio frames found in " + name);
 
-			int firstHeader = data.header(first);
-			boolean mono = ((firstHeader >>> 6) & 3) == 3;
+			MpegHeader firstHeader = data.header(first);
 			List<Segment> runs = new ArrayList<>();
 			long count = 0;
 			long position = first;
@@ -127,10 +118,10 @@ final class MpegFrameScanner {
 				long runStart = position;
 
 				while (position + 4 <= data.length()) {
-					int h = data.header(position);
-					if (!consistent(firstHeader, h)) break;
+					MpegHeader h = data.header(position);
+					if (!firstHeader.isConsistentWith(h)) break;
 
-					int frame = frameLength(h);
+					int frame = h.frameLength();
 					if (position + frame > data.length()) break;
 
 					count++;
@@ -141,12 +132,8 @@ final class MpegFrameScanner {
 				position = nextRun(data, firstHeader, position, name);
 			}
 
-			int layer = layerIndex(firstHeader);
-			int sampleRate = SAMPLE_RATES[(firstHeader >>> 10) & 3];
-			int samplesPerFrame = layer == 0 ? 384 : 1152;
-
-			if (count == 0) throw new IOException("No complete MPEG-1 audio frame in " + name);
-			return new Scan(sampleRate, mono ? 1 : 2, count * samplesPerFrame, file, runs);
+			if (count == 0) throw new IOException("No complete MPEG audio frame in " + name);
+			return new Scan(firstHeader, count * firstHeader.samplesPerFrame(), file, runs);
 		}
 	}
 
@@ -171,9 +158,9 @@ final class MpegFrameScanner {
 	 *         stream has ended
 	 * @throws IOException if the file cannot be read, or the stream is damaged
 	 */
-	private static long nextRun(Window data, int firstHeader, long position, String name) throws IOException {
+	private static long nextRun(Window data, MpegHeader firstHeader, long position, String name) throws IOException {
 		if (position + 4 > data.length()) return -1;
-		if (consistent(firstHeader, data.header(position))) return -1;
+		if (firstHeader.isConsistentWith(data.header(position))) return -1;
 
 		boolean afterTag = false;
 
@@ -201,7 +188,7 @@ final class MpegFrameScanner {
 	 * it is reported by the walk rather than taken as a sign that the first frame
 	 * is leading junk. Only when no header starts the audio there is the data
 	 * searched for the first valid header that starts a run of frames (see
-	 * {@link #startsRun(Window, int, long)}), skipping leading junk.
+	 * {@link #startsRun(Window, MpegHeader, long)}), skipping leading junk.
 	 *
 	 * @param data  the file
 	 * @param start the offset just past any leading ID3v2 tag
@@ -210,13 +197,13 @@ final class MpegFrameScanner {
 	 */
 	private static long findFirstFrame(Window data, long start) throws IOException {
 		long audio = data.skipZeros(start);
-		if (audio + 4 <= data.length() && valid(data.header(audio))) return audio;
+		if (audio + 4 <= data.length() && data.header(audio).isValid()) return audio;
 
 		for (long i = start; i + 4 <= data.length(); i++) {
 			if (data.byteAt(i) != 0xFF) continue;
 
-			int h = data.header(i);
-			if (valid(h) && startsRun(data, h, i)) return precedingFrame(data, start, i);
+			MpegHeader h = data.header(i);
+			if (h.isValid() && startsRun(data, h, i)) return precedingFrame(data, start, i);
 		}
 
 		return -1;
@@ -238,15 +225,15 @@ final class MpegFrameScanner {
 	 * @throws IOException if the file cannot be read
 	 */
 	private static long precedingFrame(Window data, long start, long run) throws IOException {
-		int reference = data.header(run);
+		MpegHeader reference = data.header(run);
 
 		for (long j = Math.max(start, run - 2L * MAX_FRAME_LENGTH); j < run; j++) {
 			if (data.byteAt(j) != 0xFF) continue;
 
-			int h = data.header(j);
-			if (!consistent(reference, h)) continue;
+			MpegHeader h = data.header(j);
+			if (!reference.isConsistentWith(h)) continue;
 
-			long end = j + frameLength(h);
+			long end = j + h.frameLength();
 			if (end <= run && run - end < MAX_FRAME_LENGTH) return j;
 		}
 
@@ -256,7 +243,7 @@ final class MpegFrameScanner {
 	/**
 	 * Returns whether a position starts a run of frames: a header consistent with
 	 * a reference header, followed by another consistent header, or by what may end
-	 * a run in {@link #nextRun(Window, int, long, String)}: a recognised trailing
+	 * a run in {@link #nextRun(Window, MpegHeader, long, String)}: a recognised trailing
 	 * tag, or zero padding (possibly none) running to the end of the file, to a
 	 * recognised trailing tag or to an ID3v2 tag. Accepting the same endings keeps
 	 * a run of one frame followed by padding readable wherever a longer run would
@@ -269,73 +256,16 @@ final class MpegFrameScanner {
 	 * @return true if a run of frames starts there
 	 * @throws IOException if the file cannot be read
 	 */
-	private static boolean startsRun(Window data, int reference, long position) throws IOException {
-		int h = data.header(position);
-		if (!consistent(reference, h)) return false;
+	private static boolean startsRun(Window data, MpegHeader reference, long position) throws IOException {
+		MpegHeader h = data.header(position);
+		if (!reference.isConsistentWith(h)) return false;
 
-		long next = position + frameLength(h);
-		if (next + 4 <= data.length() && consistent(reference, data.header(next))) return true;
+		long next = position + h.frameLength();
+		if (next + 4 <= data.length() && reference.isConsistentWith(data.header(next))) return true;
 		if (data.isTrailingTag(next)) return true;
 
 		long p = data.skipZeros(next);
 		return p == data.length() || data.isTrailingTag(p) || data.id3v2End(p) >= 0;
-	}
-
-	/**
-	 * Returns whether a header belongs to the same stream as the first one.
-	 *
-	 * @param first the first frame's header
-	 * @param h     the candidate header
-	 * @return true if it is valid and matches version, layer, rate and mono/stereo
-	 */
-	private static boolean consistent(int first, int h) {
-		return valid(h)
-				&& (h & CONSISTENT_BITS) == (first & CONSISTENT_BITS)
-				&& ((((h >>> 6) & 3) == 3) == (((first >>> 6) & 3) == 3));
-	}
-
-	/**
-	 * Returns whether 32 bits form a valid MPEG-1 audio frame header.
-	 *
-	 * @param h the candidate header
-	 * @return true for a frame sync, MPEG-1, a defined layer, a bitrate other
-	 *         than free or bad, and a defined sample rate
-	 */
-	private static boolean valid(int h) {
-		if ((h >>> 21) != 0x7FF) return false;
-		if (((h >>> 19) & 3) != 3) return false;
-		if (((h >>> 17) & 3) == 0) return false;
-
-		int bitrate = (h >>> 12) & 15;
-		if (bitrate == 0 || bitrate == 15) return false;
-
-		return ((h >>> 10) & 3) != 3;
-	}
-
-	/**
-	 * Returns the length in bytes of the frame a valid header starts.
-	 *
-	 * @param h a valid header
-	 * @return the frame length, including the header
-	 */
-	private static int frameLength(int h) {
-		int layer = layerIndex(h);
-		int bitrate = BITRATES[layer][(h >>> 12) & 15] * 1000;
-		int sampleRate = SAMPLE_RATES[(h >>> 10) & 3];
-		int padding = (h >>> 9) & 1;
-
-		if (layer == 0) return (12 * bitrate / sampleRate + padding) * 4;
-		return 144 * bitrate / sampleRate + padding;
-	}
-
-	/**
-	 * Returns the layer of a header as 0 (layer I), 1 (layer II) or 2 (layer III).
-	 *
-	 * @param h a valid header
-	 * @return the layer index
-	 */
-	private static int layerIndex(int h) {
-		return 3 - ((h >>> 17) & 3);
 	}
 
 	/**
@@ -355,7 +285,7 @@ final class MpegFrameScanner {
 
 		/**
 		 * Bytes kept before a requested position when refilling; larger than the
-		 * longest MPEG-1 frame.
+		 * longest readable frame.
 		 */
 		private static final int LOOK_BACK = 1 << 12;
 
@@ -411,9 +341,9 @@ final class MpegFrameScanner {
 		 * @return the header
 		 * @throws IOException if they cannot be read
 		 */
-		int header(long position) throws IOException {
-			return (byteAt(position) << 24) | (byteAt(position + 1) << 16)
-					| (byteAt(position + 2) << 8) | byteAt(position + 3);
+		MpegHeader header(long position) throws IOException {
+			return new MpegHeader((byteAt(position) << 24) | (byteAt(position + 1) << 16)
+					| (byteAt(position + 2) << 8) | byteAt(position + 3));
 		}
 
 		/**
@@ -620,11 +550,8 @@ final class MpegFrameScanner {
 
 	/** The result of a scan. */
 	static final class Scan {
-		/** The stream's sample rate in Hz. */
-		private final int sampleRate;
-
-		/** The stream's channel count. */
-		private final int channels;
+		/** The header of the stream's first frame, which every frame is consistent with. */
+		private final MpegHeader header;
 
 		/** The number of frames (samples per channel) the frames decode to. */
 		private final long sampleFrames;
@@ -638,15 +565,13 @@ final class MpegFrameScanner {
 		/**
 		 * Creates a scan result.
 		 *
-		 * @param sampleRate   sample rate in Hz
-		 * @param channels     channel count
+		 * @param header       the header of the first frame
 		 * @param sampleFrames number of frames the audio frames decode to
 		 * @param file         the scanned file
 		 * @param runs         the runs of audio frames, in file order
 		 */
-		private Scan(int sampleRate, int channels, long sampleFrames, Path file, List<Segment> runs) {
-			this.sampleRate = sampleRate;
-			this.channels = channels;
+		private Scan(MpegHeader header, long sampleFrames, Path file, List<Segment> runs) {
+			this.header = header;
 			this.sampleFrames = sampleFrames;
 			this.file = file;
 			this.runs = List.copyOf(runs);
@@ -657,14 +582,21 @@ final class MpegFrameScanner {
 		 *
 		 * @return the sample rate in Hz
 		 */
-		int getSampleRate() { return sampleRate; }
+		int getSampleRate() { return header.sampleRate(); }
 
 		/**
 		 * Returns the channel count.
 		 *
 		 * @return 1 for mono, 2 otherwise
 		 */
-		int getChannels() { return channels; }
+		int getChannels() { return header.channels(); }
+
+		/**
+		 * Returns whether the stream is layer III.
+		 *
+		 * @return true for layer III, false for layers I and II
+		 */
+		boolean isLayer3() { return header.isLayer3(); }
 
 		/**
 		 * Returns the number of frames the audio decodes to.

@@ -62,6 +62,10 @@ public interface Computable {
 	 * <p>Identifying constant computations enables optimizations such as
 	 * constant folding and compile-time evaluation.</p>
 	 *
+	 * <p>This describes the value alone. It does not say that the value is expensive to compute,
+	 * or that keeping a stored copy of it would be worthwhile: a fill of zeros is as constant as
+	 * a lookup table.</p>
+	 *
 	 * @return {@code true} if this computation is constant, {@code false} otherwise
 	 */
 	default boolean isConstant() {
