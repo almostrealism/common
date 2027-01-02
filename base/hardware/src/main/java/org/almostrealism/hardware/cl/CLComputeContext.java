@@ -344,8 +344,7 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 
 		if (isDestroyed()) {
 			functions = null;
-			throw new IllegalStateException(
-					"Cannot load kernel sources because the compute context has been destroyed");
+			throw refused("load kernel sources");
 		}
 
 		return sources;
@@ -414,7 +413,7 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 		String name = metadata.getDisplayName();
 
 		return getDataContext().whileAlive("compile " + name + " with", () -> {
-			if (isDestroyed()) throw compilationRefused(name);
+			if (isDestroyed()) throw refused("compile " + name);
 
 			Consumer<RunData> profile = profileName == null ? null : profileFor(profileName);
 			CLOperatorMap instructions = new CLOperatorMap(this, metadata, src, profile);
@@ -427,13 +426,19 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 			}
 
 			instructions.destroy();
-			throw compilationRefused(name);
+			throw refused("compile " + name);
 		});
 	}
 
-	/** Returns the failure to report when this context is asked to compile after its destruction. */
-	private IllegalStateException compilationRefused(String name) {
-		return new IllegalStateException("Cannot compile " + name +
+	/**
+	 * Returns the failure to report when this context is asked to do something that needs it
+	 * alive after its destruction.
+	 *
+	 * @param action what was asked, as it reads in "Cannot <i>action</i>"
+	 * @return the failure to throw
+	 */
+	private IllegalStateException refused(String action) {
+		return new IllegalStateException("Cannot " + action +
 				" because the compute context has been destroyed");
 	}
 
