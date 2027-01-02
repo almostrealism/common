@@ -44,6 +44,7 @@ import org.almostrealism.optimize.MaskedTokenCrossEntropy;
 import org.almostrealism.optimize.ModelOptimizer;
 import org.almostrealism.optimize.TrainingResult;
 import org.almostrealism.optimize.ValueTarget;
+import org.almostrealism.protobuf.Model;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestSuiteBase;
@@ -500,6 +501,48 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 			} catch (IllegalArgumentException expected) {
 				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("another-checkpoint"));
 			}
+		} finally {
+			Files.deleteIfExists(file);
+			tuning.destroy();
+		}
+	}
+
+	/**
+	 * An adapter bundle whose checkpoint, first adapted layer, rank and scale all match the tuning,
+	 * but which records no adapter configuration, is refused as incompatible rather than failing on
+	 * the configuration it lacks, and the refusal leaves the tuning's adapters untouched.
+	 *
+	 * @throws IOException if the bundle cannot be written
+	 */
+	@Test(timeout = 10 * 60000)
+	public void adaptersWithoutConfigurationAreRefused() throws IOException {
+		InstructionTuning tuning = tuning();
+		Path file = Files.createTempFile("unconfigured-adapter", ".pb");
+		try {
+			Map<String, PackedCollection> matrices = tuning.getUpperModel().getAdapterWeights();
+			Map<String, double[]> before = new HashMap<>();
+			matrices.forEach((name, matrix) -> before.put(name, values(matrix)));
+
+			Model.ModelMetadata metadata = Model.ModelMetadata.newBuilder()
+					.setModelType(ModelBundle.TYPE_LORA_ADAPTER)
+					.setBaseModelId(tuning.getBaseModelId())
+					.putConfig(InstructionTuning.FIRST_ADAPTED_LAYER, String.valueOf(LAYERS - ADAPTED))
+					.putConfig("rank", String.valueOf(RANK))
+					.putConfig("alpha", String.valueOf(ALPHA))
+					.build();
+			Files.write(file, Model.ModelBundle.newBuilder()
+					.setMetadata(metadata)
+					.setWeights(StateDictionary.encode(matrices))
+					.build().toByteArray());
+
+			try {
+				tuning.loadAdapter(file);
+				Assert.fail("Adapters without a configuration were loaded");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("no adapter configuration"));
+			}
+
+			matrices.forEach((name, matrix) -> Assert.assertArrayEquals(name, before.get(name), values(matrix), 0.0));
 		} finally {
 			Files.deleteIfExists(file);
 			tuning.destroy();

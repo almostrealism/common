@@ -180,11 +180,12 @@ public class AutoregressiveModel<T> implements Destroyable {
 	private PackedCollection cachedOutput;
 
 	/**
-	 * The single-element collection every greedy selection of this generator writes the selected
-	 * position into, so that selecting a token greedily allocates nothing; see
-	 * {@link #sampleToken(PackedCollection, int, Random)}.
+	 * The collection every selection of this generator writes into, the selected position of a
+	 * greedy selection or the probabilities of a draw, so that selecting a token allocates no
+	 * destination after the first selection that needs one of its size; null until first needed.
+	 * See {@link #sampleToken(PackedCollection, int, Random)}.
 	 */
-	private final PackedCollection selected;
+	private PackedCollection selection;
 
 	/**
 	 * Creates a new autoregressive model with the specified components.
@@ -203,7 +204,6 @@ public class AutoregressiveModel<T> implements Destroyable {
 		this.forward = forward;
 		this.sample = sample;
 		this.temperature = temperature;
-		this.selected = new PackedCollection(1);
 
 		Ops ops = Ops.o();
 		this.resetPosition = ops.a(ops.cp(position), ops.c(0.0)).get();
@@ -271,7 +271,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Releases the compiled position operations this class creates and the collection greedy
+	 * Releases the compiled position operations this class creates and the collection token
 	 * selections write into; every release is attempted even when one fails. The position,
 	 * temperature and generation steps passed to the constructor are not released. A subclass that allocates resources of its own overrides
 	 * this method to release them, releasing its compiled operations before the memory they
@@ -283,7 +283,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(resetPosition),
 				() -> Destroyable.destroy(advancePosition),
-				selected::destroy));
+				() -> Destroyable.destroy(selection)));
 	}
 
 	/**
@@ -520,8 +520,9 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * {@link #sampleToken(PackedCollection, int, double, double, Random)} does.
 	 *
 	 * <p>The selection runs through the same path as the static form, but reads this generator's
-	 * own temperature collection, and a greedy selection writes into a collection the generator
-	 * owns, so selecting a token greedily allocates nothing. The generator holds no compiled
+	 * own temperature collection and writes into a collection the generator owns, the selected
+	 * position of a greedy selection or the probabilities of a draw, so that neither form of
+	 * selection allocates a destination for every token. The generator holds no compiled
 	 * operation: instruction set reuse matches each selection to the kernel already compiled.</p>
 	 *
 	 * @param logits    logit collection, whose first {@code vocabSize} entries are considered
@@ -531,8 +532,28 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * @throws IllegalStateException if sampling finds no entry with a positive probability
 	 */
 	protected int sampleToken(PackedCollection logits, int vocabSize, Random random) {
-		return sampleToken(logits, vocabSize, isGreedy(getTemperature(), random), temperature,
-				getTopP(), random, selected);
+		if (vocabSize == 0) return -1;
+
+		boolean greedy = isGreedy(getTemperature(), random);
+		return sampleToken(logits, vocabSize, greedy, temperature, getTopP(), random,
+				selection(greedy ? 1 : vocabSize));
+	}
+
+	/**
+	 * Returns the first {@code size} entries of the collection this generator's selections write
+	 * into, replacing it with a larger one when it holds fewer.
+	 *
+	 * @param size the number of entries the selection writes
+	 * @return a collection of {@code size} entries, owned by this generator
+	 */
+	private PackedCollection selection(int size) {
+		if (selection == null || selection.getMemLength() < size) {
+			Destroyable.destroy(selection);
+			selection = new PackedCollection(size);
+		}
+
+		return selection.getMemLength() == size ? selection
+				: selection.range(new TraversalPolicy(size), 0);
 	}
 
 	/**
@@ -633,9 +654,8 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * instruction cache matches the operation by signature to the kernel the first call compiled,
 	 * and releasing an operation leaves shared instructions in place, so a caller choosing one token
 	 * per step compiles the selection only once, without holding on to it. The collection the
-	 * selected position is written into, and the temperature a draw divides by, are created for
-	 * the call; a generator supplies its own through
-	 * {@link #sampleToken(PackedCollection, int, Random)}.</p>
+	 * selection is written into, and the temperature a draw divides by, are created for the call;
+	 * a generator supplies its own through {@link #sampleToken(PackedCollection, int, Random)}.</p>
 	 *
 	 * @param logits      logit collection of shape (vocabSize)
 	 * @param vocabSize   number of entries to consider
@@ -648,52 +668,47 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 */
 	public static int sampleToken(PackedCollection logits, int vocabSize,
 								  double temperature, double topP, Random random) {
-		if (isGreedy(temperature, random)) {
-			try (PackedCollection result = new PackedCollection(1)) {
-				return sampleToken(logits, vocabSize, true, null, topP, random, result);
-			}
-		}
+		if (vocabSize == 0) return -1;
 
-		try (PackedCollection scale = PackedCollection.of(temperature)) {
-			return sampleToken(logits, vocabSize, false, scale, topP, random, null);
+		boolean greedy = isGreedy(temperature, random);
+		try (PackedCollection scale = PackedCollection.of(temperature);
+			 PackedCollection destination = new PackedCollection(greedy ? 1 : vocabSize)) {
+			return sampleToken(logits, vocabSize, greedy, scale, topP, random, destination);
 		}
 	}
 
 	/**
 	 * Selects a token, the one computation behind both public forms of {@code sampleToken}. A
-	 * greedy selection finds the largest logit on the device and reads back only its position,
-	 * written into {@code selected}. Any other selection computes the probability of every token
-	 * on the device, reads the probabilities back and {@link #draw(PackedCollection, double, Random)
-	 * draws} the token. The operation is built for this call and released before it returns.
+	 * greedy selection finds the largest logit on the device and reads back only its position.
+	 * Any other selection computes the probability of every token on the device, reads the
+	 * probabilities back and {@link #draw(PackedCollection, double, Random) draws} the token. Either
+	 * is written into {@code destination}. The operation is built for this call and released before
+	 * it returns.
 	 *
-	 * @param logits      logit collection, whose first {@code vocabSize} entries are considered
+	 * @param logits      logit collection, whose first {@code vocabSize} entries, at least one, are
+	 *                    considered
 	 * @param vocabSize   number of entries to consider
 	 * @param greedy      whether to select the most probable token rather than draw one
 	 * @param temperature single-element collection holding the temperature a draw divides the
-	 *                    logits by; unused, and may be null, for a greedy selection
+	 *                    logits by
 	 * @param topP        nucleus sampling threshold (1.0 = no filtering)
 	 * @param random      random number generator, used only by a draw
-	 * @param selected    single-element collection a greedy selection writes the position into;
-	 *                    unused, and may be null, for a draw
-	 * @return selected token index, or {@code -1} when there are no entries to consider
+	 * @param destination the collection the selection is written into: one entry for a greedy
+	 *                    selection, {@code vocabSize} for a draw
+	 * @return selected token index
 	 * @throws IllegalStateException if a draw finds no entry with a positive probability
 	 */
 	private static int sampleToken(PackedCollection logits, int vocabSize, boolean greedy,
 								   PackedCollection temperature, double topP, Random random,
-								   PackedCollection selected) {
-		if (vocabSize == 0) return -1;
-
+								   PackedCollection destination) {
 		PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
-		Evaluable<PackedCollection> selection = greedy ? greedySelection(vocabSize) : distribution(vocabSize);
+		Evaluable<PackedCollection> operation = greedy ? greedySelection(vocabSize) : distribution(vocabSize);
 
 		try {
-			if (greedy) return (int) selection.into(selected).evaluate(considered).toDouble(0);
-
-			try (PackedCollection probabilities = new PackedCollection(vocabSize)) {
-				return draw(selection.into(probabilities.each()).evaluate(considered, temperature), topP, random);
-			}
+			if (greedy) return (int) operation.into(destination).evaluate(considered).toDouble(0);
+			return draw(operation.into(destination.each()).evaluate(considered, temperature), topP, random);
 		} finally {
-			Destroyable.destroy(selection);
+			Destroyable.destroy(operation);
 		}
 	}
 

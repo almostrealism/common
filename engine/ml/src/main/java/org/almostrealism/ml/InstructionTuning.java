@@ -126,8 +126,8 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 	private final CollectionContainer target;
 
 	/**
-	 * The sums over the examples scored so far of the verdict matches and of the answers' mean
-	 * negative log likelihoods, in that order.
+	 * The means, accumulated on the device over the examples being scored, of the verdict matches
+	 * and of the answers' mean negative log likelihoods, in that order.
 	 */
 	private final PackedCollection totals;
 
@@ -358,8 +358,8 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Evaluates the decoder, with its adapters as they stand, on cached held-out examples. Both
-	 * figures are accumulated on the device, as each example is run through the upper layers, and
-	 * read once all are scored: the mean negative log likelihood of each answer, the loss the
+	 * means are accumulated on the device, as each example is run through the upper layers, and
+	 * read once all are scored, the one read back of this reporting boundary: the mean negative log likelihood of each answer, the loss the
 	 * {@link ModelOptimizer} trains, and whether the token the decoder ranks highest at the position
 	 * that predicts the answer's first token is that token. The baseline is the accuracy of always
 	 * giving the training examples' most common verdict.
@@ -376,7 +376,7 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 
 		totals.clear();
 		Iterator<PackedCollection> verdicts = heldOut.getVerdicts().iterator();
-		Runnable scores = Process.optimized(scores()).get();
+		Runnable scores = Process.optimized(scores(heldOut.size())).get();
 		try {
 			for (ValueTarget<PackedCollection> sample : heldOut) {
 				upperCompiled().forward(sample.getInput());
@@ -388,9 +388,9 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 			Destroyable.destroy(scores);
 		}
 
-		double[] sums = totals.toArray(0, 2);
-		return new InstructionEvaluation(heldOut.size(), sums[0] / heldOut.size(),
-				heldOut.verdictFrequency(training.majorityVerdict()), sums[1] / heldOut.size());
+		double[] means = totals.toArray(0, 2);
+		return new InstructionEvaluation(heldOut.size(), means[0],
+				heldOut.verdictFrequency(training.majorityVerdict()), means[1]);
 	}
 
 	/**
@@ -426,8 +426,8 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 	 * @param file the bundle file
 	 * @throws IOException              if the file cannot be read or is not an adapter bundle
 	 * @throws IllegalArgumentException if the bundle was trained on another checkpoint, other layers,
-	 *                                  another rank, scale or targets, or its matrices do not match the
-	 *                                  adapters
+	 *                                  another rank, scale or targets, records no adapter configuration,
+	 *                                  or its matrices do not match the adapters
 	 */
 	public void loadAdapter(Path file) throws IOException {
 		ModelBundle bundle = ModelBundle.load(file);
@@ -443,9 +443,12 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 			bundle.requireConfig(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()));
 			bundle.requireConfig("rank", String.valueOf(upper.getAdapterConfig().getRank()));
 			bundle.requireConfig("alpha", String.valueOf(upper.getAdapterConfig().getAlpha()));
-			if (!upper.getAdapterConfig().getTargets().equals(bundle.toAdapterConfig().getTargets())) {
+			AdapterConfig recorded = bundle.toAdapterConfig();
+			if (recorded == null) {
+				throw new IllegalArgumentException("The adapters of " + file + " record no adapter configuration");
+			} else if (!upper.getAdapterConfig().getTargets().equals(recorded.getTargets())) {
 				throw new IllegalArgumentException("The adapters of " + file + " wrap "
-						+ bundle.toAdapterConfig().getTargets() + ", not " + upper.getAdapterConfig().getTargets());
+						+ recorded.getTargets() + ", not " + upper.getAdapterConfig().getTargets());
 			}
 
 			upper.loadAdapterWeights(bundle.getWeights());
@@ -521,22 +524,25 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 	}
 
 	/**
-	 * Returns the operation that scores the example the upper layers last ran on. It adds to the
-	 * first of the {@link #totals} one when the token the decoder ranks highest at the position of
+	 * Returns the operation that scores the example the upper layers last ran on, as one of
+	 * {@code count} examples whose means are accumulated. It adds to the first of the
+	 * {@link #totals} {@code 1 / count} when the token the decoder ranks highest at the position of
 	 * the current {@link #verdict} is the verdict (every other position of the verdict collection
 	 * holds {@code -1}, which no token equals), and to the second the example's loss, the mean
-	 * negative log likelihood of its answer under the current {@link #target}.
+	 * negative log likelihood of its answer under the current {@link #target}, divided by
+	 * {@code count}.
 	 *
+	 * @param count the number of examples scored, which every example's figures are divided by
 	 * @return the scoring operation, not yet compiled
 	 */
-	private Supplier<Runnable> scores() {
+	private Supplier<Runnable> scores(int count) {
 		CollectionProducer logits = cp(upperCompiled().getOutput());
 		CollectionProducer predicted = traverse(1, logits).indexOfMax().reshape(shape(seqLen));
 		CollectionProducer match = equals(predicted, verdict).reshape(shape(seqLen)).sum();
 		CollectionProducer terms = new MaskedTokenCrossEntropy().loss(logits, target);
 		CollectionProducer loss = terms.reshape(shape(terms.getShape().getTotalSize())).mean();
 		return a("Instruction Scores", p(totals),
-				cp(totals).add(concat(0, match.reshape(shape(1)), loss.reshape(shape(1)))));
+				cp(totals).add(concat(0, match.reshape(shape(1)), loss.reshape(shape(1))).divide(c((double) count))));
 	}
 
 	/**
