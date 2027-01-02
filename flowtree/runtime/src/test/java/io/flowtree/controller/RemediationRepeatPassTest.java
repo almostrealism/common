@@ -46,6 +46,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class RemediationRepeatPassTest extends TestSuiteBase {
 
+    /** The pull request of the workstream's own repository. */
+    private static final RemediationTarget PR = new RemediationTarget("ws", null);
+
     /** The label CI gives an auto-review pass. */
     private static final String REVIEW = "Review branch changes";
 
@@ -83,16 +86,16 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         File dir = Files.createTempDirectory("remediation-repeat").toFile();
         RemediationStateStore store = newStore(dir);
         try {
-            store.evaluateSubmission("ws", 10, null, activity(REVIEW, OLD_THREAD));
-            store.registerJob("job-1", "ws");
+            store.evaluateSubmission(PR, 10, null, activity(REVIEW, OLD_THREAD));
+            store.registerJob("job-1", PR);
             store.completeJob("job-1", "ws", "b", "c1", true);
 
             assertSame("the loop's own commit dispatches", RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
-            assertEquals(2, store.get("ws").getPassCount());
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD)));
+            assertEquals(2, store.get(PR).getPassCount());
             assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
-            assertEquals("a skipped repeat is not counted", 2, store.get("ws").getPassCount());
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD)));
+            assertEquals("a skipped repeat is not counted", 2, store.get(PR).getPassCount());
         } finally {
             store.close();
         }
@@ -104,14 +107,14 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         File dir = Files.createTempDirectory("remediation-repeat").toFile();
         RemediationStateStore store = newStore(dir);
         try {
-            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD));
+            store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD));
             assertSame("a new review thread", RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD)));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD)));
             assertSame("a different kind of pass", RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", activity("Resolve build failure",
+                    store.evaluateSubmission(PR, 10, "c1", activity("Resolve build failure",
                             OLD_THREAD, NEW_THREAD)));
             assertSame("a new commit", RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c2", activity("Resolve build failure",
+                    store.evaluateSubmission(PR, 10, "c2", activity("Resolve build failure",
                             OLD_THREAD, NEW_THREAD)));
         } finally {
             store.close();
@@ -124,9 +127,9 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         File dir = Files.createTempDirectory("remediation-repeat").toFile();
         RemediationStateStore store = newStore(dir);
         try {
-            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD));
+            store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD));
             assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, NEW_THREAD)));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, NEW_THREAD)));
         } finally {
             store.close();
         }
@@ -138,14 +141,14 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         File dir = Files.createTempDirectory("remediation-repeat").toFile();
         RemediationStateStore store = newStore(dir);
         try {
-            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW));
+            store.evaluateSubmission(PR, 10, "c1", activity(REVIEW));
             assertSame(RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", (ReviewActivity) null));
+                    store.evaluateSubmission(PR, 10, "c1", (ReviewActivity) null));
             assertSame(RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1"));
-            store.evaluateSubmission("ws", 10, null, activity(REVIEW));
+                    store.evaluateSubmission(PR, 10, "c1"));
+            store.evaluateSubmission(PR, 10, null, activity(REVIEW));
             assertSame(RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, null, activity(REVIEW)));
+                    store.evaluateSubmission(PR, 10, null, activity(REVIEW)));
         } finally {
             store.close();
         }
@@ -156,16 +159,16 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
     public void theLastPassSurvivesARestart() throws Exception {
         File dir = Files.createTempDirectory("remediation-repeat").toFile();
         RemediationStateStore store = newStore(dir);
-        store.evaluateSubmission("ws", 10, "c1", activity(REVIEW));
+        store.evaluateSubmission(PR, 10, "c1", activity(REVIEW));
         store.close();
 
         RemediationStateStore reopened = newStore(dir);
         try {
-            RemediationState state = reopened.get("ws");
+            RemediationState state = reopened.get(PR);
             assertEquals("c1", state.getLastDispatchedCommit());
             assertEquals(activity(REVIEW), state.getLastReviewed());
             assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
-                    reopened.evaluateSubmission("ws", 10, "c1", activity(REVIEW)));
+                    reopened.evaluateSubmission(PR, 10, "c1", activity(REVIEW)));
         } finally {
             reopened.close();
         }
@@ -192,11 +195,11 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         RemediationStateStore store = newStore(dir);
         try {
             assertTrue(store.isOpen());
-            assertEquals(3, store.get("ws").getPassCount());
-            assertNull(store.get("ws").getLastReviewed());
-            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW));
+            assertEquals(3, store.get(PR).getPassCount());
+            assertNull(store.get(PR).getLastReviewed());
+            store.evaluateSubmission(PR, 10, "c1", activity(REVIEW));
             assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW)));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW)));
         } finally {
             store.close();
         }
@@ -212,13 +215,13 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
             RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 10, (ws, msg) -> true,
                     ws -> null, ws -> current.get(0));
 
-            assertNull(guard.skipReason("ws", true, "c1", REVIEW));
-            String reason = guard.skipReason("ws", true, "c1", REVIEW);
+            assertNull(guard.skipReason(PR, true, "c1", REVIEW));
+            String reason = guard.skipReason(PR, true, "c1", REVIEW);
             assertTrue(String.valueOf(reason), reason != null && reason.contains("c1"));
 
             current.set(0, pullRequest(OLD_THREAD, NEW_THREAD));
-            assertNull("a new review thread dispatches", guard.skipReason("ws", true, "c1", REVIEW));
-            assertNull("a new commit dispatches", guard.skipReason("ws", true, "c2", REVIEW));
+            assertNull("a new review thread dispatches", guard.skipReason(PR, true, "c1", REVIEW));
+            assertNull("a new commit dispatches", guard.skipReason(PR, true, "c2", REVIEW));
         } finally {
             store.close();
         }
@@ -240,33 +243,33 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
             RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 3, (ws, msg) -> true,
                     ws -> null, ws -> pullRequest(OLD_THREAD));
 
-            RemediationBudgetGuard.Admission first = guard.admit("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Admission first = guard.admit(PR, true, "c1", REVIEW);
             assertNull("the first pass on the head dispatches", first.skip());
-            guard.dispatched("job-1", "ws", first);
-            RemediationBudgetGuard.Skip running = guard.skip("ws", true, "c1", REVIEW);
+            guard.dispatched("job-1", PR, first);
+            RemediationBudgetGuard.Skip running = guard.skip(PR, true, "c1", REVIEW);
             assertTrue("a repeat while the pass runs is skipped", running != null);
             assertFalse("a pass still running has not settled the loop", running.settled());
             assertTrue(running.reason().contains("has not settled"));
 
             store.completeJob("job-1", "ws", "b", null, true, true);
-            RemediationBudgetGuard.Skip settled = guard.skip("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Skip settled = guard.skip(PR, true, "c1", REVIEW);
             assertTrue("the same head with nothing new, after a clean pass, is settled",
                     settled != null && settled.settled());
             assertTrue(settled.reason().contains("already ran on commit c1"));
 
-            store.registerJob("job-2", "ws");
+            store.registerJob("job-2", PR);
             store.completeJob("job-2", "ws", "b", "c2", true);
-            assertNull("the loop's own new head dispatches", guard.skip("ws", true, "c2", REVIEW));
-            store.registerJob("job-3", "ws");
+            assertNull("the loop's own new head dispatches", guard.skip(PR, true, "c2", REVIEW));
+            store.registerJob("job-3", PR);
             store.completeJob("job-3", "ws", "b", "c3", true);
-            assertNull(guard.skip("ws", true, "c3", REVIEW));
-            store.registerJob("job-4", "ws");
+            assertNull(guard.skip(PR, true, "c3", REVIEW));
+            store.registerJob("job-4", PR);
             store.completeJob("job-4", "ws", "b", "c4", true);
-            RemediationBudgetGuard.Skip cap = guard.skip("ws", true, "c4", REVIEW);
+            RemediationBudgetGuard.Skip cap = guard.skip(PR, true, "c4", REVIEW);
             assertTrue("the cap is reached", cap != null && cap.reason().contains("cap"));
             assertFalse("the cap is not a settled review", cap.settled());
             assertNull("a submission that is not a remediation pass is never skipped",
-                    guard.skip("ws", false, "c4", REVIEW));
+                    guard.skip(PR, false, "c4", REVIEW));
         } finally {
             store.close();
         }
@@ -284,35 +287,35 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         RemediationStateStore store = newStore(dir);
         try {
             assertSame(RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d1"));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD), "d1"));
             assertSame("an automated repeat of an unsettled pass is skipped",
                     RemediationStateStore.Decision.ALREADY_REVIEWED,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "dx"));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD), "dx"));
             assertSame("a person's repeat of an unsettled pass dispatches",
                     RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d2", true));
-            assertEquals("d2", store.get("ws").getLastDispatchId());
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD), "d2", true));
+            assertEquals("d2", store.get(PR).getLastDispatchId());
 
-            store.registerJob(new RemediationPass("person-1", "ws", "c1", "d2"));
+            store.registerJob(new RemediationPass("person-1", PR, "c1", "d2"));
             assertTrue(store.completeJob("person-1", "ws", "b", null, true, true).isLastPassSettled());
             assertSame("an automated repeat of the person's settled pass is skipped as settled",
                     RemediationStateStore.Decision.ALREADY_SETTLED,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD)));
             assertSame("a person's repeat of a settled pass dispatches",
                     RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d3", true));
-            assertFalse("the person's new pass has not ended", store.get("ws").isLastPassSettled());
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD), "d3", true));
+            assertFalse("the person's new pass has not ended", store.get(PR).isLastPassSettled());
 
-            store.registerJob(new RemediationPass("person-2", "ws", "c1", "d3"));
+            store.registerJob(new RemediationPass("person-2", PR, "c1", "d3"));
             store.completeJob("person-2", "ws", "b", null, true, true);
             ReviewActivity waiting = new ReviewActivity(REVIEW, Set.of(OLD_THREAD), Set.of(OLD_THREAD));
             assertSame("an automated repeat while a thread waits is unanswered",
                     RemediationStateStore.Decision.UNANSWERED_THREADS,
-                    store.evaluateSubmission("ws", 10, "c1", waiting));
+                    store.evaluateSubmission(PR, 10, "c1", waiting));
             assertSame("a person's repeat while a thread waits dispatches",
                     RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", waiting, "d4", true));
-            assertEquals("each person's pass restarts the count at one", 1, store.get("ws").getPassCount());
+                    store.evaluateSubmission(PR, 10, "c1", waiting, "d4", true));
+            assertEquals("each person's pass restarts the count at one", 1, store.get(PR).getPassCount());
         } finally {
             store.close();
         }
@@ -329,20 +332,20 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         RemediationStateStore store = newStore(dir);
         try {
             assertSame(RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
-            store.registerJob(new RemediationPass("failed", "ws", "c1"));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD)));
+            store.registerJob(new RemediationPass("failed", PR, "c1"));
             assertNull("a failed pass records nothing", store.completeJob("failed", "ws", "b", null, true, false));
-            assertFalse(store.get("ws").isLastPassSettled());
+            assertFalse(store.get(PR).isLastPassSettled());
             assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD)));
 
-            store.registerJob(new RemediationPass("cancelled", "ws", "c1"));
+            store.registerJob(new RemediationPass("cancelled", PR, "c1"));
             assertNull("a cancelled run is not a completed pass, even if it reports settled",
                     store.completeJob("cancelled", "ws", "b", null, false, true));
-            assertFalse(store.get("ws").isLastPassSettled());
+            assertFalse(store.get(PR).isLastPassSettled());
             assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
-            assertEquals("skipped repeats are not counted", 1, store.get("ws").getPassCount());
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD)));
+            assertEquals("skipped repeats are not counted", 1, store.get(PR).getPassCount());
         } finally {
             store.close();
         }
@@ -359,29 +362,29 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         File dir = Files.createTempDirectory("remediation-repeat").toFile();
         RemediationStateStore store = newStore(dir);
         try {
-            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d1");
-            store.registerJob(new RemediationPass("old", "ws", "c0", "d0"));
+            store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD), "d1");
+            store.registerJob(new RemediationPass("old", PR, "c0", "d0"));
             RemediationState late = store.completeJob("old", "ws", "b", null, true, true);
             assertFalse("a pass of an earlier dispatch does not settle the last one",
                     late != null && late.isLastPassSettled());
-            store.registerJob(new RemediationPass("unnamed", "ws", "c1"));
+            store.registerJob(new RemediationPass("unnamed", PR, "c1"));
             store.completeJob("unnamed", "ws", "b", null, true, true);
             assertFalse("a pass with no dispatch identity cannot be tied to the last dispatch",
-                    store.get("ws").isLastPassSettled());
+                    store.get(PR).isLastPassSettled());
 
-            store.registerJob(new RemediationPass("current", "ws", "c1", "d1"));
+            store.registerJob(new RemediationPass("current", PR, "c1", "d1"));
             RemediationState settled = store.completeJob("current", "ws", "b", null, true, true);
             assertTrue(settled.isLastPassSettled());
             assertEquals("settling does not count a pass", 1, settled.getPassCount());
             assertNull("settling records no produced commit", settled.getLastProducedCommit());
             assertSame(RemediationStateStore.Decision.ALREADY_SETTLED,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD)));
 
             assertSame("a new review thread dispatches again", RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD), "d2"));
-            assertFalse("the new pass has not ended", store.get("ws").isLastPassSettled());
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD), "d2"));
+            assertFalse("the new pass has not ended", store.get(PR).isLastPassSettled());
             assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD)));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD)));
         } finally {
             store.close();
         }
@@ -396,8 +399,8 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         File dir = Files.createTempDirectory("remediation-repeat").toFile();
         RemediationStateStore store = newStore(dir);
         try {
-            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d1");
-            store.registerJob(new RemediationPass("job-1", "ws", "c1", "d1"));
+            store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD), "d1");
+            store.registerJob(new RemediationPass("job-1", PR, "c1", "d1"));
             RemediationState next = store.completeJob("job-1", "ws", "b", "ignored-sha", true, true);
             assertEquals("ignored-sha", next.getLastProducedCommit());
             assertTrue(next.isLastPassSettled());
@@ -406,7 +409,7 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         }
         RemediationStateStore reopened = newStore(dir);
         try {
-            RemediationState state = reopened.get("ws");
+            RemediationState state = reopened.get(PR);
             assertTrue("the settlement survives a restart", state.isLastPassSettled());
             assertEquals("ignored-sha", state.getLastProducedCommit());
             assertEquals("c1", state.getLastDispatchedCommit());
@@ -425,16 +428,16 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         RemediationStateStore store = newStore(dir);
         try {
             JobLifecycleRecorder recorder = new JobLifecycleRecorder(null, store);
-            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d1");
-            store.registerJob(new RemediationPass("failed", "ws", "c1", "d1"));
+            store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD), "d1");
+            store.registerJob(new RemediationPass("failed", PR, "c1", "d1"));
             recorder.recordTerminal("ws", JobCompletionEvent.failed("failed", REVIEW, "boom", null)
                     .withGitInfo("b", null, List.of(), List.of(), false));
-            assertFalse("a failed pass does not settle", store.get("ws").isLastPassSettled());
+            assertFalse("a failed pass does not settle", store.get(PR).isLastPassSettled());
 
-            store.registerJob(new RemediationPass("clean", "ws", "c1", "d1"));
+            store.registerJob(new RemediationPass("clean", PR, "c1", "d1"));
             recorder.recordTerminal("ws", JobCompletionEvent.success("clean", REVIEW)
                     .withGitInfo("b", null, List.of(), List.of(), false));
-            assertTrue("a clean pass settles", store.get("ws").isLastPassSettled());
+            assertTrue("a clean pass settles", store.get(PR).isLastPassSettled());
         } finally {
             store.close();
         }
@@ -448,9 +451,9 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         try {
             RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 10, (ws, msg) -> true,
                     ws -> null, ws -> PullRequestEscalation.NONE);
-            assertNull(guard.skipReason("ws", true, "c1", REVIEW));
-            assertNull(guard.skipReason("ws", true, "c1", REVIEW));
-            assertNull(store.get("ws").getLastReviewed());
+            assertNull(guard.skipReason(PR, true, "c1", REVIEW));
+            assertNull(guard.skipReason(PR, true, "c1", REVIEW));
+            assertNull(store.get(PR).getLastReviewed());
         } finally {
             store.close();
         }
@@ -462,18 +465,18 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         File dir = Files.createTempDirectory("remediation-repeat").toFile();
         RemediationStateStore store = newStore(dir);
         try {
-            store.evaluateSubmission("ws", 2, null, activity(REVIEW, OLD_THREAD));
-            store.registerJob("job-1", "ws");
+            store.evaluateSubmission(PR, 2, null, activity(REVIEW, OLD_THREAD));
+            store.registerJob("job-1", PR);
             store.completeJob("job-1", "ws", "b", "c1", true);
             assertSame(RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 2, "c1", activity(REVIEW, OLD_THREAD)));
+                    store.evaluateSubmission(PR, 2, "c1", activity(REVIEW, OLD_THREAD)));
 
             assertSame("the exhausted cap outranks the repeat skip, so a person is pinged once",
                     RemediationStateStore.Decision.BUDGET_SPENT_NOTIFY,
-                    store.evaluateSubmission("ws", 2, "c1", activity(REVIEW, OLD_THREAD)));
+                    store.evaluateSubmission(PR, 2, "c1", activity(REVIEW, OLD_THREAD)));
             assertSame("after the one ping the repeating cap stays silent",
                     RemediationStateStore.Decision.BUDGET_SPENT_SILENT,
-                    store.evaluateSubmission("ws", 2, "c1", activity(REVIEW, OLD_THREAD)));
+                    store.evaluateSubmission(PR, 2, "c1", activity(REVIEW, OLD_THREAD)));
         } finally {
             store.close();
         }
@@ -491,10 +494,10 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
                     List.of(), false);
             RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 10, (ws, msg) -> true,
                     ws -> null, ws -> incomplete);
-            assertNull(guard.skipReason("ws", true, "c1", REVIEW));
+            assertNull(guard.skipReason(PR, true, "c1", REVIEW));
             assertNull("an incomplete listing cannot establish a repeat",
-                    guard.skipReason("ws", true, "c1", REVIEW));
-            assertNull(store.get("ws").getLastReviewed());
+                    guard.skipReason(PR, true, "c1", REVIEW));
+            assertNull(store.get(PR).getLastReviewed());
         } finally {
             store.close();
         }
@@ -512,9 +515,9 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
                     List.of(), true);
             RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 10, (ws, msg) -> true,
                     ws -> null, ws -> noLink);
-            assertNull(guard.skipReason("ws", true, "c1", REVIEW));
+            assertNull(guard.skipReason(PR, true, "c1", REVIEW));
             assertNull("a thread with no link cannot establish a repeat",
-                    guard.skipReason("ws", true, "c1", REVIEW));
+                    guard.skipReason(PR, true, "c1", REVIEW));
         } finally {
             store.close();
         }
@@ -552,26 +555,26 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
             RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 10, (ws, msg) -> true,
                     ws -> null, ws -> pullRequest(OLD_THREAD, NEW_THREAD));
             assertSame(RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d1"));
-            store.registerJob(new RemediationPass("first", "ws", "c1", "d1"));
-            assertEquals("d1", store.get("ws").getLastDispatchId());
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD), "d1"));
+            store.registerJob(new RemediationPass("first", PR, "c1", "d1"));
+            assertEquals("d1", store.get(PR).getLastDispatchId());
 
-            RemediationBudgetGuard.Admission second = guard.admit("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Admission second = guard.admit(PR, true, "c1", REVIEW);
             assertNull("a new review thread sends a second pass", second.skip());
             Assert.assertEquals("the new dispatch is recorded when it is decided",
-                    second.dispatchId(), store.get("ws").getLastDispatchId());
-            guard.dispatched("second", "ws", second);
+                    second.dispatchId(), store.get(PR).getLastDispatchId());
+            guard.dispatched("second", PR, second);
             assertEquals(second.dispatchId(), store.registeredPass("second").dispatchId());
 
             RemediationState late = store.completeJob("first", "ws", "b", null, true, true);
             assertFalse("the earlier pass does not settle the later one",
                     late != null && late.isLastPassSettled());
-            RemediationBudgetGuard.Skip running = guard.skip("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Skip running = guard.skip(PR, true, "c1", REVIEW);
             assertTrue(running != null);
             assertFalse("the second pass is still running", running.settled());
 
             assertTrue(store.completeJob("second", "ws", "b", null, true, true).isLastPassSettled());
-            RemediationBudgetGuard.Skip settled = guard.skip("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Skip settled = guard.skip(PR, true, "c1", REVIEW);
             assertTrue("the last pass ending cleanly settles the loop",
                     settled != null && settled.settled());
         } finally {
@@ -588,14 +591,14 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         File dir = Files.createTempDirectory("remediation-repeat").toFile();
         RemediationStateStore store = newStore(dir);
         try {
-            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d1");
-            store.registerJob(new RemediationPass("first", "ws", "c1", "d1"));
+            store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD), "d1");
+            store.registerJob(new RemediationPass("first", PR, "c1", "d1"));
             assertSame(RemediationStateStore.Decision.DISPATCH,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD), "d2"));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD), "d2"));
             store.completeJob("first", "ws", "b", null, true, true);
-            assertFalse(store.get("ws").isLastPassSettled());
+            assertFalse(store.get(PR).isLastPassSettled());
             assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
-                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD)));
+                    store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD)));
         } finally {
             store.close();
         }
@@ -611,29 +614,29 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         File dir = Files.createTempDirectory("remediation-repeat").toFile();
         RemediationStateStore store = newStore(dir);
         try {
-            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d1");
-            store.registerJob(new RemediationPass("earlier", "ws", "c1", "d0"));
-            store.registerJob(new RemediationPass("job-1", "ws", "c1", "d1"));
-            store.registerJob(new RemediationPass("blank", "ws", "c1", ""));
-            store.registerJob("legacy", "ws");
-            Assert.assertEquals("registering does not change the record", "d1", store.get("ws").getLastDispatchId());
-            store.registerJob(new RemediationPass("no-record", "ws-without-dispatch", "c1", "d1"));
+            store.evaluateSubmission(PR, 10, "c1", activity(REVIEW, OLD_THREAD), "d1");
+            store.registerJob(new RemediationPass("earlier", PR, "c1", "d0"));
+            store.registerJob(new RemediationPass("job-1", PR, "c1", "d1"));
+            store.registerJob(new RemediationPass("blank", PR, "c1", ""));
+            store.registerJob("legacy", PR);
+            Assert.assertEquals("registering does not change the record", "d1", store.get(PR).getLastDispatchId());
+            store.registerJob(new RemediationPass("no-record", new RemediationTarget("ws-without-dispatch", null), "c1", "d1"));
             assertNull("registering does not create a record",
-                    store.get("ws-without-dispatch").getLastDispatchedCommit());
+                    store.get(new RemediationTarget("ws-without-dispatch", null)).getLastDispatchedCommit());
         } finally {
             store.close();
         }
         RemediationStateStore reopened = newStore(dir);
         try {
-            assertEquals("d1", reopened.get("ws").getLastDispatchId());
-            assertEquals(new RemediationPass("job-1", "ws", "c1", "d1"), reopened.registeredPass("job-1"));
+            assertEquals("d1", reopened.get(PR).getLastDispatchId());
+            assertEquals(new RemediationPass("job-1", PR, "c1", "d1"), reopened.registeredPass("job-1"));
             assertNull("an empty identity is stored as none", reopened.registeredPass("blank").dispatchId());
             assertNull(reopened.registeredPass("legacy").dispatchId());
             for (String job : List.of("earlier", "blank", "legacy")) {
                 assertFalse(job + " is not the pass of the last dispatch",
                         reopened.completeJob(job, "ws", "b", null, true, true).isLastPassSettled());
             }
-            assertFalse(reopened.get("ws").isLastPassSettled());
+            assertFalse(reopened.get(PR).isLastPassSettled());
             assertTrue(reopened.completeJob("job-1", "ws", "b", null, true, true).isLastPassSettled());
         } finally {
             reopened.close();
@@ -654,26 +657,26 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
             List<PullRequestEscalation> current = new ArrayList<>(List.of(pullRequest(OLD_THREAD)));
             RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 10, (ws, msg) -> true,
                     ws -> null, ws -> current.get(0));
-            RemediationBudgetGuard.Admission a = guard.admit("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Admission a = guard.admit(PR, true, "c1", REVIEW);
             current.set(0, pullRequest(OLD_THREAD, NEW_THREAD));
-            RemediationBudgetGuard.Admission b = guard.admit("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Admission b = guard.admit(PR, true, "c1", REVIEW);
             assertNull(a.skip());
             assertNull(b.skip());
             assertFalse("each dispatch has its own identity", a.dispatchId().equals(b.dispatchId()));
 
-            guard.dispatched("job-b", "ws", b);
-            guard.dispatched("job-a", "ws", a);
-            assertEquals(b.dispatchId(), store.get("ws").getLastDispatchId());
+            guard.dispatched("job-b", PR, b);
+            guard.dispatched("job-a", PR, a);
+            assertEquals(b.dispatchId(), store.get(PR).getLastDispatchId());
 
             RemediationState late = store.completeJob("job-a", "ws", "b", null, true, true);
             assertFalse("the earlier pass does not settle the later one",
                     late != null && late.isLastPassSettled());
-            RemediationBudgetGuard.Skip running = guard.skip("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Skip running = guard.skip(PR, true, "c1", REVIEW);
             assertTrue(running != null);
             assertFalse("the later pass is still running", running.settled());
 
             assertTrue(store.completeJob("job-b", "ws", "b", null, true, true).isLastPassSettled());
-            RemediationBudgetGuard.Skip settled = guard.skip("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Skip settled = guard.skip(PR, true, "c1", REVIEW);
             assertTrue(settled != null && settled.settled());
         } finally {
             store.close();
@@ -688,7 +691,7 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void anUngatedOrSkippedAdmissionCarriesNoDispatchIdentity() throws Exception {
         RemediationBudgetGuard.Admission ungated = new RemediationBudgetGuard(null, 10, (ws, msg) -> true)
-                .admit("ws", true, "c1", REVIEW);
+                .admit(PR, true, "c1", REVIEW);
         assertNull(ungated.skip());
         assertNull(ungated.dispatchId());
         assertTrue(ungated.remediationPass());
@@ -699,19 +702,19 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         try {
             RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 10, (ws, msg) -> true,
                     ws -> null, ws -> pullRequest(OLD_THREAD));
-            RemediationBudgetGuard.Admission person = guard.admit("ws", false, "c1", REVIEW);
+            RemediationBudgetGuard.Admission person = guard.admit(PR, false, "c1", REVIEW);
             assertNull(person.skip());
             assertNull(person.dispatchId());
-            guard.dispatched("human-1", "ws", person);
+            guard.dispatched("human-1", PR, person);
             assertNull("a person's job is not registered", store.registeredPass("human-1"));
-            assertNull(guard.admit("", true, "c1", REVIEW).dispatchId());
+            assertNull(guard.admit(new RemediationTarget("", null), true, "c1", REVIEW).dispatchId());
 
-            RemediationBudgetGuard.Admission first = guard.admit("ws", true, "c1", REVIEW);
-            RemediationBudgetGuard.Admission repeat = guard.admit("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Admission first = guard.admit(PR, true, "c1", REVIEW);
+            RemediationBudgetGuard.Admission repeat = guard.admit(PR, true, "c1", REVIEW);
             assertTrue(repeat.skip() != null);
             assertNull("a skip records no dispatch", repeat.dispatchId());
             Assert.assertEquals("the skip leaves the last dispatch in place",
-                    first.dispatchId(), store.get("ws").getLastDispatchId());
+                    first.dispatchId(), store.get(PR).getLastDispatchId());
         } finally {
             store.close();
         }
@@ -720,11 +723,11 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
     /** The record settles only for the pass carrying the identity of its last dispatch. */
     @Test(timeout = 30000)
     public void theRecordSettlesOnlyForItsLastDispatch() {
-        RemediationState dispatched = RemediationState.empty("ws").afterDispatch("c1", activity(REVIEW), "d1");
+        RemediationState dispatched = RemediationState.empty(PR).afterDispatch("c1", activity(REVIEW), "d1");
         assertEquals("d1", dispatched.getLastDispatchId());
-        assertSame(dispatched, dispatched.afterPassSettled(new RemediationPass("j", "ws", "c1", "d0")));
-        assertSame(dispatched, dispatched.afterPassSettled(new RemediationPass("j", "ws", "c1")));
-        RemediationState settled = dispatched.afterPassSettled(new RemediationPass("j", "ws", "c1", "d1"));
+        assertSame(dispatched, dispatched.afterPassSettled(new RemediationPass("j", PR, "c1", "d0")));
+        assertSame(dispatched, dispatched.afterPassSettled(new RemediationPass("j", PR, "c1")));
+        RemediationState settled = dispatched.afterPassSettled(new RemediationPass("j", PR, "c1", "d1"));
         assertTrue(settled.isLastPassSettled());
         assertEquals("d1", settled.afterNotified().getLastDispatchId());
         assertEquals("d1", settled.afterForeignCommitReset().getLastDispatchId());
@@ -734,11 +737,11 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         RemediationState next = settled.afterDispatch("c1", activity(REVIEW), "d2");
         assertEquals("d2", next.getLastDispatchId());
         assertFalse("a new dispatch has not settled", next.isLastPassSettled());
-        assertSame(next, next.afterPassSettled(new RemediationPass("j", "ws", "c1", "d1")));
+        assertSame(next, next.afterPassSettled(new RemediationPass("j", PR, "c1", "d1")));
 
         RemediationState anonymous = settled.afterDispatch();
         assertNull("a dispatch without an identity", anonymous.getLastDispatchId());
         assertSame("nothing settles a dispatch without an identity", anonymous,
-                anonymous.afterPassSettled(new RemediationPass("j", "ws", "c1")));
+                anonymous.afterPassSettled(new RemediationPass("j", PR, "c1")));
     }
 }

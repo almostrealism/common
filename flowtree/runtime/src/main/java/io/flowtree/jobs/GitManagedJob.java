@@ -577,7 +577,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         // lives on the handler (GitCommitHandler.describe). A job that never ran
         // git operations has no handler and reports only its target branch.
         if (commitHandler != null) {
-            commitHandler.describe(event, targetBranch, pushToOrigin);
+            commitHandler.describe(event, targetBranch);
         } else {
             event.withGitInfo(targetBranch, null, new ArrayList<>(), new ArrayList<>(), false);
         }
@@ -624,7 +624,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         // Subclasses like CodingAgentJob override to add prompt, sessionId, etc.
     }
 
-    /** Whether the harness's clean base-branch merge is published when nothing else is committed. */
+    /** Whether the primary repository's base synchronization is published when nothing else is committed. */
     protected boolean publishesBaseSync() { return false; }
 
     /**
@@ -697,13 +697,14 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     /**
      * Returns the base-branch commit the harness merged into the target branch
      * and left in progress for the agent to resolve, or {@code null} when it
-     * left no merge in progress; see {@link GitRepositorySetup#getMergeParent()}.
+     * left no merge in progress; see {@link BranchSynchronization#getMergeParent()}.
      * Not {@code final} so tests can supply a merge they performed themselves.
      *
      * @return the recorded merge parent SHA, or {@code null}
      */
     String getHarnessMergeParent() {
-        return repoSetup != null ? repoSetup.getMergeParent() : null;
+        BranchSynchronization sync = repoSetup != null ? repoSetup.primarySynchronization() : null;
+        return sync != null ? sync.getMergeParent() : null;
     }
 
     /**
@@ -1013,6 +1014,13 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     public boolean isDryRun() {
         return dryRun;
     }
+
+    /**
+     * Returns whether this job publishes what it commits.
+     *
+     * @return {@code false} for a dry run or a job that does not push to origin
+     */
+    boolean pushes() { return pushToOrigin && !dryRun; }
 
     /**
      * Sets dry run mode. When true, git operations are logged but not executed.

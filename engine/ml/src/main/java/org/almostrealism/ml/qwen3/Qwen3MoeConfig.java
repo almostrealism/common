@@ -18,6 +18,7 @@ package org.almostrealism.ml.qwen3;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.ml.CheckpointDecoder;
 import org.almostrealism.ml.CheckpointJson;
 import org.almostrealism.model.WeightGroup;
 
@@ -107,7 +108,7 @@ public class Qwen3MoeConfig extends Qwen3Config {
 	public static Qwen3MoeConfig fromCheckpoint(WeightGroup weights, int expertsPerToken,
 												boolean renormalize, double ropeTheta,
 												double epsilon, int seqLen) {
-		TraversalPolicy embeddings = weights.require("model.embed_tokens.weight").getShape();
+		TraversalPolicy embeddings = weights.require(CheckpointDecoder.EMBEDDINGS).getShape();
 		WeightGroup layers = weights.group("model.layers");
 		WeightGroup first = layers.group(layers.firstMember("read the decoder sizes from model.layers"));
 		WeightGroup experts = first.group("mlp.experts");
@@ -168,6 +169,19 @@ public class Qwen3MoeConfig extends Qwen3Config {
 		settings.put("renormalize", renormalize);
 		settings.put("epsilon", epsilon);
 		return settings;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The attention of a mixture-of-experts layer projects its keys to {@code headCount}
+	 * heads of {@link #headSize}, which need not add up to {@link #dim}.</p>
+	 *
+	 * @return {@code [layerCount, seqLen, headCount * headSize]}
+	 */
+	@Override
+	public TraversalPolicy keyValueCacheShape() {
+		return new TraversalPolicy(layerCount, seqLen, headCount * headSize);
 	}
 
 	@Override

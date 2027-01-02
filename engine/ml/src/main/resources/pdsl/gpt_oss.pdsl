@@ -32,7 +32,12 @@
  *             experts_per_token, swiglu_alpha, swiglu_limit, epsilon and the rotary settings
  *             rope_theta, rope_factor, rope_original_context, rope_beta_fast, rope_beta_slow
  *   weights   the checkpoint: model.layers, model.norm and lm_head
- *   position  the index of the current token in the sequence
+ *   position      the index of the current token in the sequence
+ *   key_caches, value_caches
+ *                 the zero-filled attention caches of every layer, which the caller allocates,
+ *                 owns and releases (GptOssConfig.keyValueCacheShape): [rows, heads * head_size],
+ *                 holding each pair of layers' caches one after the other, the sliding layer's
+ *                 sliding_rows rows and then the full layer's seq_len rows
  */
 
 import "/pdsl/attention.pdsl"
@@ -41,7 +46,8 @@ import "/pdsl/feed_forward.pdsl"
 /**
  * One gpt-oss decoder layer: [1, dim] -> [1, dim]. rows is the number of key/value cache rows:
  * the sliding window for a sliding-window layer, seq_len for a full-attention layer. block is
- * the layer's weights and rope the rotary table every layer shares.
+ * the layer's weights and rope the rotary table every layer shares. key_cache and value_cache
+ * are the layer's caches, [rows, heads * head_size], which the caller of the model owns.
  *
  *   accum   attention_sink(...)              rmsnorm + attention with sinks    [1, dim]
  *   accum   rmsnorm(post_attention_layernorm)                                  [1, dim]
@@ -49,7 +55,7 @@ import "/pdsl/feed_forward.pdsl"
  *                                            outputs, summed with their gates   [1, dim]
  */
 layer gpt_oss_block(settings: model_settings, block: checkpoint, rows: int,
-                    rope: weight, position: scalar) {
+                    rope: weight, position: scalar, key_cache: weight, value_cache: weight) {
     // Residual attention with sinks over the layer's window (or the whole sequence).
     accum {
         attention_sink(settings.heads, settings.kv_heads, settings.head_size, rows,
@@ -64,8 +70,7 @@ layer gpt_oss_block(settings: model_settings, block: checkpoint, rows: int,
                        block.self_attn.o_proj.bias,
                        block.self_attn.sinks,
                        rope, position, settings.epsilon,
-                       zeros([rows, settings.heads * settings.head_size]),
-                       zeros([rows, settings.heads * settings.head_size]))
+                       key_cache, value_cache)
     }
 
     // Residual mixture of experts over the normalized stream.
@@ -81,17 +86,27 @@ layer gpt_oss_block(settings: model_settings, block: checkpoint, rows: int,
     }
 }
 
-model gpt_oss(settings: model_settings, weights: checkpoint, position: scalar) {
+model gpt_oss(settings: model_settings, weights: checkpoint, position: scalar,
+              key_caches: weight, value_caches: weight) {
     let rope = rope_freqs(settings.rope_theta, settings.head_size, settings.seq_len,
                           settings.rope_factor, settings.rope_original_context,
                           settings.rope_beta_fast, settings.rope_beta_slow)
 
-    // Layers alternate: a sliding-window layer, then a full-attention layer.
+    // Layers alternate: a sliding-window layer, then a full-attention layer, each reading its
+    // own rows of the caches: a pair's sliding_rows + seq_len rows start at pair * that count.
     for pair in 0..settings.layers / 2 {
         gpt_oss_block(settings, weights.model.layers[2 * pair], settings.sliding_rows,
-                      rope, position)
+                      rope, position,
+                      range(key_caches, [settings.sliding_rows, settings.heads * settings.head_size],
+                            pair * (settings.sliding_rows + settings.seq_len) * settings.heads * settings.head_size),
+                      range(value_caches, [settings.sliding_rows, settings.heads * settings.head_size],
+                            pair * (settings.sliding_rows + settings.seq_len) * settings.heads * settings.head_size))
         gpt_oss_block(settings, weights.model.layers[2 * pair + 1], settings.seq_len,
-                      rope, position)
+                      rope, position,
+                      range(key_caches, [settings.seq_len, settings.heads * settings.head_size],
+                            (pair * (settings.sliding_rows + settings.seq_len) + settings.sliding_rows) * settings.heads * settings.head_size),
+                      range(value_caches, [settings.seq_len, settings.heads * settings.head_size],
+                            (pair * (settings.sliding_rows + settings.seq_len) + settings.sliding_rows) * settings.heads * settings.head_size))
     }
 
     rmsnorm(weights.model.norm.weight, settings.epsilon)

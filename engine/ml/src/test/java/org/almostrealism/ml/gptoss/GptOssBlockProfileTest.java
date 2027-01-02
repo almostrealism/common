@@ -73,13 +73,15 @@ public class GptOssBlockProfileTest extends TestSuiteBase {
 		OperationProfileNode profile = new OperationProfileNode("gpt_oss_block");
 
 		try (StateDictionary published = synthetic.toStateDictionary();
+			 PackedCollection keyCache = synthetic.cache(config.seqLen);
+			 PackedCollection valueCache = synthetic.cache(config.seqLen);
 			 MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
 			long before = sampler.trackedBytes();
 			GptOssCheckpoint checkpoint = new GptOssCheckpoint(published, config);
 			CompiledModel compiled = null;
 			try {
 				WeightGroup block = checkpoint.group("model.layers.1");
-				Model model = synthetic.blockModel(block, config.seqLen, position);
+				Model model = synthetic.blockModel(block, keyCache, valueCache, position);
 
 				Hardware.getLocalHardware().assignProfile(profile);
 				long start = System.nanoTime();

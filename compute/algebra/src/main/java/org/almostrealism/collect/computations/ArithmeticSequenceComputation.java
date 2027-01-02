@@ -22,6 +22,7 @@ import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.uml.Multiple;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerParallelProcess;
 import org.almostrealism.collect.PackedCollection;
@@ -248,17 +249,25 @@ public class ArithmeticSequenceComputation extends TraversableExpressionComputat
 	public boolean isFixedCount() { return fixedCount; }
 
 	/**
-	 * An arithmetic sequence is a closed-form function of the kernel index, so inlining it is
-	 * never more expensive than reading a materialized buffer of it. Materializing it would also
-	 * round every element to the buffer's precision: past {@code 2^24} a single-precision buffer
-	 * can no longer hold each index exactly, and a consumer such as {@code integers(0, n).mod(k)}
-	 * would compute its result from the rounded values instead of the exact index. A large
-	 * sequence is therefore never isolated for its size.
+	 * Returns {@code false} although a sequence is always {@link #isConstant() constant}. The two
+	 * answers do not conflict: its values never change, which is what {@link #isConstant()}
+	 * reports, but storing them in a buffer is never worthwhile, which is what this method
+	 * reports (see {@link CollectionProducer#isMaterializableConstant()}).
+	 *
+	 * <p>There are two reasons not to store them. Each value is {@code initial + rate * index}, so
+	 * computing it costs no more than reading it from memory. A buffer would also round every value
+	 * to its own precision: past {@code 2^24} a single-precision buffer can no longer hold each
+	 * index exactly, and a consumer such as {@code integers(0, n).mod(k)} would compute its result
+	 * from the rounded values instead of the exact index.</p>
+	 *
+	 * <p>The effect is that a sequence of any length stays an expression in the kernel that reads
+	 * it, and is never isolated for its size. It is still treated as a constant everywhere
+	 * else.</p>
 	 *
 	 * @return Always {@code false}
 	 */
 	@Override
-	protected boolean isMaterializableConstant() { return false; }
+	public boolean isMaterializableConstant() { return false; }
 
 	/**
 	 * Returns a signature that includes the {@code initial} and {@code rate} constants,
@@ -301,7 +310,12 @@ public class ArithmeticSequenceComputation extends TraversableExpressionComputat
 	 *
 	 * <p>The host evaluable supports {@link Evaluable#into(Object)}: it writes the generated values
 	 * into an existing destination with a {@link MemoryData} copy rather than compiling a kernel, so
-	 * {@code sequence.into(dest).evaluate()} works without native compilation.</p>
+	 * {@code sequence.into(dest).evaluate()} works without native compilation. The collection the
+	 * values are generated in is released once they are copied. The host evaluable creates its
+	 * destinations with this computation's own {@link #createDestination(int)}, so a destination
+	 * is sized identically whichever of the two evaluables provides it; an operation evaluating
+	 * the sequence as one of its arguments can then own the result and release it with the
+	 * invocation rather than leaving it to nobody.</p>
 	 *
 	 * @return an {@link Evaluable} producing the arithmetic sequence
 	 */
@@ -318,10 +332,32 @@ public class ArithmeticSequenceComputation extends TraversableExpressionComputat
 			}
 
 			@Override
+			public Multiple<PackedCollection> createDestination(int size) {
+				return ArithmeticSequenceComputation.this.createDestination(size);
+			}
+
+			@Override
+			public Multiple<PackedCollection> createDestinationFor(Object... args) {
+				return ArithmeticSequenceComputation.this.createDestination(getShape().getCount());
+			}
+
+			@Override
+			public boolean acceptsDestination(Object destination, Object... args) {
+				return destination instanceof MemoryData &&
+						((MemoryData) destination).getMemLength() == getShape().getTotalSize();
+			}
+
+			@Override
 			public Evaluable<PackedCollection> into(Object destination) {
 				return args -> {
 					PackedCollection sequence = pack(values());
-					((MemoryData) destination).setFrom(0, sequence, 0, sequence.getMemLength());
+
+					try {
+						((MemoryData) destination).setFrom(0, sequence, 0, sequence.getMemLength());
+					} finally {
+						sequence.destroy();
+					}
+
 					return (PackedCollection) destination;
 				};
 			}

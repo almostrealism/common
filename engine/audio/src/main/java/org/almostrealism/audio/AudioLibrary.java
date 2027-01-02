@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -348,6 +349,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Releases a record this library handed over, once its receiver is finished with it: a library
+	 * with a store hands over a copy that is the receiver's own, which is released whole, and a
+	 * library without one shares its own instance, which is kept ({@link RecordOwnership}).
+	 *
+	 * @param details the record, or {@code null} for none; its data must not be read afterwards
+	 */
+	public void release(WaveDetails details) { records.releaseRead(details); }
+
+	/**
 	 * Returns the WaveDetailsFactory used to compute audio analysis for each file.
 	 *
 	 * @return the WaveDetailsFactory
@@ -520,6 +530,20 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Resolves a content identifier to a file backing it that a caller accepts, as
+	 * {@link #fileFor(String)} does when every file is accepted. A copy the caller does
+	 * not accept is passed over for the next one.
+	 *
+	 * @param identifier the content identifier to resolve
+	 * @param included   which files the caller accepts
+	 * @return the existing file, or {@code null} if the identifier is blank or no
+	 *         accepted file has that content
+	 */
+	public File fileFor(String identifier, Predicate<File> included) {
+		return files.fileFor(identifier, included);
+	}
+
+	/**
 	 * Resolves a content identifier using only the index, never the tree, so a caller
 	 * invoked <em>while</em> the tree is being built (such as deciding where a group
 	 * belongs) does not re-enter that build through {@link #fileFor}. Before the tree
@@ -530,6 +554,42 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public File indexedFileFor(String identifier) {
 		return files.getIndex().fileFor(identifier);
+	}
+
+	/**
+	 * Resolves a content identifier to a file a caller accepts, using only the index as
+	 * {@link #indexedFileFor(String)} does.
+	 *
+	 * @param identifier the content identifier to resolve
+	 * @param included   which files the caller accepts
+	 * @return the file {@link #indexedFileFor(String)} returns when it is accepted,
+	 *         otherwise the first other indexed copy that is, or {@code null}
+	 */
+	public File indexedFileFor(String identifier, Predicate<File> included) {
+		return files.getIndex().fileFor(identifier, included);
+	}
+
+	/**
+	 * Returns the library's own file that holds the given content now, for a caller about
+	 * to rely on it: to skip adding a sound the library already has (a sample pack's
+	 * entry, a file from a watched folder), or to hand the library's file out in place of
+	 * another. Like {@link #indexedFileFor} it never walks the tree, but it trusts an
+	 * index hit only once that hit is confirmed.
+	 *
+	 * <p>The index is built from {@link FileWaveDataProvider}'s path-keyed identifier
+	 * cache, which a file rewritten in place since it was cached leaves stale, so a hit is
+	 * re-hashed from its current bytes (and re-indexed under them) before it is trusted.
+	 * The tree canonicalizes links, so an index entry can name a file outside the library
+	 * root; such a file is never returned.</p>
+	 *
+	 * @param identifier the content identifier
+	 * @return the file inside the library root holding that content, or {@code null}
+	 */
+	public File confirmedFileFor(String identifier) {
+		File indexed = indexedFileFor(identifier);
+		if (indexed == null || !indexed.isFile()) return null;
+		if (!new FileWaveDataProvider(indexed).isWithin(getRoot().getRealPath())) return null;
+		return identifier.equals(indexFile(indexed)) ? indexed : null;
 	}
 
 	/**
@@ -551,9 +611,22 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Indexes the tree as {@link #indexFiles()} does, unless a {@link #refresh()} or an
+	 * earlier call has already walked it, so that a lookup answered only from the index
+	 * ({@link #confirmedFileFor(String)}) finds what was in the library when it was opened.
+	 * Files added since are found once they are given to {@link #indexFile(File)}.
+	 */
+	public void ensureIndexed() {
+		files.ensureIndexed();
+	}
+
+	/**
 	 * Indexes a file the library has just been given under its content identifier,
 	 * so a content lookup finds it before the next full {@link #refresh()}, which
-	 * for a large library is many minutes away. An unreadable file indexes nothing.
+	 * for a large library is many minutes away. The file is identified by its current
+	 * bytes, never by an identity cached for its path before it was given, so a caller
+	 * placing new content at a path that held other content need not forget the path
+	 * first. An unreadable file indexes nothing, and the index stops recording it.
 	 *
 	 * @param file the file just added to the library
 	 * @return the content identifier it was indexed under, or {@code null} if none
@@ -586,7 +659,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Returns a read-only view of which indexed files share content, answered from the
 	 * index alone (nothing is hashed). It is complete only after {@link #refresh()} or
-	 * {@link #indexFiles()}; before either it reports no groups.
+	 * {@link #indexFiles()}, which {@link #isFileIndexComplete()} tells; before either it
+	 * holds at most the files given to {@link #indexFile(File)}.
 	 *
 	 * @return the groups of files recorded under the same content identifier
 	 */
@@ -609,6 +683,16 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the size of the index, or {@code -1}
 	 */
 	public int getIndexedFileCount() { return files.getIndex().size(); }
+
+	/**
+	 * Returns whether the whole tree has been indexed, by {@link #refresh()} or
+	 * {@link #indexFiles()}, since the index was last {@link #clearFileIndex() discarded}.
+	 * Until then {@link #getContentGroups()} may lack copies the library holds, even when
+	 * {@link #indexFile(File)} has already indexed some files.
+	 *
+	 * @return whether the index covers the tree
+	 */
+	public boolean isFileIndexComplete() { return files.getIndex().isComplete(); }
 
 	/**
 	 * Adds pre-computed {@link WaveDetails} to this library.
@@ -758,7 +842,11 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @param filePath   the filesystem path to the audio file
 	 * @param persistent whether to mark the entry as persistent
-	 * @return the completed WaveDetails
+	 * @return the completed WaveDetails, or {@code null} if the file cannot be analysed or
+	 *         the wait is interrupted (see {@link #getDetailsForFile(String, boolean)},
+	 *         which reports a file that cannot be analysed as a failure)
+	 * @throws CancellationException if the library is {@link #stop(int) stopped} while the
+	 *                               file is still waiting to be analysed
 	 */
 	public WaveDetails getDetailsForFileAwait(String filePath, boolean persistent) {
 		try {
@@ -1017,10 +1105,23 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @param details    the details to find matches for
 	 * @param candidates how many nearest items to score
 	 * @param excluded   identifiers of items to leave out
-	 * @return a map from item identifiers to similarity scores
+	 * @return a map from item identifiers to similarity scores, empty only if no item that
+	 *         is not excluded can be compared with the details
 	 */
 	public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates, Set<String> excluded) {
 		return new SimilaritySearch(this).nearest(details, candidates, excluded);
+	}
+
+	/**
+	 * Returns whether this library's factory can describe a clip yet
+	 * ({@link WaveDetailsFactory#forClip(WaveDataProvider)}): describing needs the factory's
+	 * feature provider, which may not be configured until a feature model has loaded. Checking
+	 * this first tells a library that is not ready apart from a clip that cannot be read.
+	 *
+	 * @return true if a feature provider is configured to describe clips with
+	 */
+	public boolean canDescribeClips() {
+		return factory.getFeatureProvider() != null;
 	}
 
 	/**
@@ -1046,14 +1147,17 @@ public class AudioLibrary implements ConsoleFeatures {
 
 	/**
 	 * Processes a WaveDetailsJob by computing details for the job's target provider.
+	 * Progress is reported afterwards for every job, including a marker job with no
+	 * target: the marker that ends a {@link #refresh()} is still waiting when the
+	 * refresh reports its own progress, so its tick is the one that reads complete
+	 * once the refresh has drained.
 	 *
 	 * @param job the job to process
 	 * @return the computed WaveDetails, or null if the job target is null or computation fails
 	 */
 	protected WaveDetails processJob(WaveDetailsJob job) {
-		if (job == null || job.getTarget() == null) return null;
-
 		try {
+			if (job == null || job.getTarget() == null) return null;
 			return computeDetails(job.getTarget(), job.isPersistent());
 		} finally {
 			reportProgress();
@@ -1086,7 +1190,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * when all similarity jobs have finished.</p>
 	 *
 	 * @param statusCallback optional callback for progress messages (may be null)
-	 * @return a future that completes when all similarity jobs are done
+	 * @return a future that completes when all similarity jobs are done, or exceptionally
+	 *         when the library is stopped while they are waiting. A library that has already
+	 *         stopped refuses the jobs, and the future completes at once with nothing computed.
 	 */
 	public CompletableFuture<Void> submitSimilarityJobs(Consumer<String> statusCallback) {
 		List<String> ids = new ArrayList<>(completeIdentifiers);
@@ -1108,13 +1214,11 @@ public class AudioLibrary implements ConsoleFeatures {
 			submitJob(job);
 		}
 
-		CompletableFuture<Void> future = new CompletableFuture<>();
 		WaveDetailsJob sentinel = new WaveDetailsJob(
 				j -> null, null, false, -1.0);
-		sentinel.getFuture().thenRun(() -> future.complete(null));
 		submitJob(sentinel);
 
-		return future;
+		return sentinel.getFuture().thenRun(() -> { });
 	}
 
 	/**
@@ -1185,10 +1289,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Stops the background analysis executor, first resuming a paused worker (which would
 	 * otherwise wait inside its taken job until interrupted), then waiting up to the given
-	 * number of seconds for the job in flight. If it does not finish in time the worker is
-	 * interrupted and this waits that long again. The store is flushed either way. Stopping
+	 * number of seconds for the job in flight. The jobs still waiting are cancelled, so
+	 * every future for their details ends. If the job in flight does not finish in time
+	 * the worker is interrupted and this waits that long again. The store is flushed
+	 * either way. Stopping
 	 * a stopped library only flushes again. When this returns {@code false}, a job that
 	 * ignored the interrupt may still {@code put} a record, so the store must stay open.
+	 * Details asked for once the library has begun to stop (and until it is
+	 * {@link #start() started} again) are not analysed: the request is answered as an
+	 * analysis that failed (empty, or {@code null}), and nothing is written to the store.
 	 *
 	 * @param timeout the maximum number of seconds to wait, and again after interrupting
 	 * @return {@code true} if the worker has terminated (or never ran), {@code false} if

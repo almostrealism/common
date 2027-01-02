@@ -22,7 +22,6 @@ import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.CodeFeatures;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.CellularPropagation;
@@ -102,6 +101,9 @@ import java.util.stream.Stream;
  * @author Michael Murray
  */
 public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
+	/** The learning rate of a model created without one. */
+	private static final double DEFAULT_LEARNING_RATE = 1e-5;
+
 	/** The sequential chain of blocks that constitutes this model's forward path. */
 	private SequentialBlock blocks;
 	/** Auxiliary input blocks whose outputs are injected at specific points in the forward path. */
@@ -135,7 +137,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * Creates a new model with no initial shape.
 	 */
 	public Model() {
-		this(null);
+		this((TraversalPolicy) null);
 	}
 
 	/**
@@ -144,7 +146,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @param shape the expected input shape for the model
 	 */
 	public Model(TraversalPolicy shape) {
-		this(shape, 1e-5);
+		this(shape, DEFAULT_LEARNING_RATE);
 	}
 
 	/**
@@ -154,7 +156,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @param learningRate the learning rate for gradient-based optimization
 	 */
 	public Model(TraversalPolicy shape, double learningRate) {
-		this(shape, ParameterUpdate.scaled(CollectionFeatures.getInstance().c(learningRate)));
+		this(shape, ParameterUpdate.scaled(learningRate));
 	}
 
 	/**
@@ -164,7 +166,37 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @param parameterUpdate the strategy for updating model parameters during training
 	 */
 	public Model(TraversalPolicy shape, ParameterUpdate<PackedCollection> parameterUpdate) {
-		this.blocks = new SequentialBlock(shape);
+		this(new SequentialBlock(shape), parameterUpdate);
+	}
+
+	/**
+	 * Creates a new model with the default learning rate whose main chain is the given empty block,
+	 * as {@link #Model(SequentialBlock, ParameterUpdate)} does.
+	 *
+	 * @param blocks the empty chain that the model's layers are added to; its input shape is the
+	 *               model's
+	 * @throws IllegalArgumentException if the chain already holds blocks
+	 */
+	public Model(SequentialBlock blocks) {
+		this(blocks, ParameterUpdate.scaled(DEFAULT_LEARNING_RATE));
+	}
+
+	/**
+	 * Creates a new model whose main chain is the given empty block, which the model owns from
+	 * here on. A model whose layers are built over weights it creates passes a
+	 * {@link WeightedBlock}, which then owns those weights and computes them during setup.
+	 *
+	 * @param blocks          the empty chain that the model's layers are added to; its input
+	 *                        shape is the model's
+	 * @param parameterUpdate the strategy for updating model parameters during training
+	 * @throws IllegalArgumentException if the chain already holds blocks
+	 */
+	public Model(SequentialBlock blocks, ParameterUpdate<PackedCollection> parameterUpdate) {
+		if (!blocks.getBlocks().isEmpty()) {
+			throw new IllegalArgumentException("A model's chain must start empty");
+		}
+
+		this.blocks = blocks;
 		this.inputs = new ArrayList<>();
 		setParameterUpdate(parameterUpdate);
 	}
@@ -305,13 +337,15 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 
 	/**
 	 * Adds a block to this model using a factory function.
-	 * The factory receives the current output shape and produces a block.
+	 * The factory receives the current output shape and produces a block. If the block cannot
+	 * be added, for example because of its input shape, it is destroyed before the failure
+	 * propagates, since nothing else holds it.
 	 *
 	 * @param block a function that creates a block from the current output shape
 	 * @return this model for method chaining
 	 */
 	public Model add(Function<TraversalPolicy, ? extends Block> block) {
-		add(block.apply(blocks.getOutputShape()));
+		blocks.add(block);
 		return this;
 	}
 
@@ -503,7 +537,8 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	}
 
 	/**
-	 * Destroys this model and releases all resources.
+	 * Destroys this model and releases all resources: its blocks, its auxiliary inputs and the
+	 * {@link io.almostrealism.lifecycle.Owned} fields of subclasses.
 	 * After calling this method, the model should not be used.
 	 */
 	@Override
@@ -517,5 +552,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 			inputs.forEach(Block::destroy);
 			inputs = null;
 		}
+
+		Destroyable.super.destroy();
 	}
 }

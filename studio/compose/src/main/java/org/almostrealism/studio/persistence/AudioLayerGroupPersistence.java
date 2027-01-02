@@ -297,7 +297,9 @@ public final class AudioLayerGroupPersistence {
 
 	/**
 	 * Builds an order-preserving map of {@code layer_id -> AudioLayer} for the
-	 * group. Useful for callers that need repeated lookups without scanning.
+	 * group. Useful for callers that need repeated lookups without scanning. When a
+	 * corrupt group repeats an id, the first layer with it is kept, as
+	 * {@link #findLayer(Audio.AudioLayerGroup, String)} finds it.
 	 *
 	 * @param group the group to index
 	 * @return ordered mapping from layer id to layer
@@ -305,7 +307,7 @@ public final class AudioLayerGroupPersistence {
 	public static Map<String, Audio.AudioLayer> indexByLayerId(Audio.AudioLayerGroup group) {
 		Map<String, Audio.AudioLayer> index = new LinkedHashMap<>();
 		for (Audio.AudioLayer layer : group.getLayersList()) {
-			index.put(layer.getLayerId(), layer);
+			index.putIfAbsent(layer.getLayerId(), layer);
 		}
 		return Collections.unmodifiableMap(index);
 	}

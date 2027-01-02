@@ -156,11 +156,9 @@ public enum GgmlType implements CollectionFeatures {
 	 * give the magnitude, {@code m / 2} for {@code m <= 4}, {@code m - 2} for {@code m} of 5 and
 	 * 6, and 6 for {@code m = 7}, each exact; the high bit is the sign.</p>
 	 *
-	 * <p>The scale factor is also computed on the device, as a product of one power of two for each
-	 * bit of the exponent byte: bit 0 gives 1 or 2, and bit {@code b} from 1 to 7 gives
-	 * {@code 2^-(2^(b-1))} when clear and {@code 2^(2^(b-1))} when set. The exponents of the clear
-	 * and set bits sum to {@code e - 127}, and since every factor is a power of two each product is
-	 * exact, which a device {@code pow} is not in single precision.</p>
+	 * <p>The scale factor {@code 2^(e - 127)} is a power of two with an integer exponent, which
+	 * {@link org.almostrealism.collect.ArithmeticFeatures#pow pow} computes exactly (see
+	 * {@link io.almostrealism.expression.PowerOfTwo}).</p>
 	 */
 	MXFP4(39, "MXFP4", 32, 17, List.of(
 			new Plane("e", 1, (data, block, i) -> data.get(block) & 0xFF),
@@ -172,28 +170,7 @@ public enum GgmlType implements CollectionFeatures {
 			CollectionProducer magnitude = lessThan(m, c(4.0), m.multiply(0.5),
 					lessThan(m, c(6.0), m.subtract(2.0), c(6.0), true), true);
 			return lessThan(code, c(8.0), magnitude, magnitude.minus())
-					.multiply(scale(planes.get(0), 0, 8));
-		}
-
-		/**
-		 * Returns the product of the factors of some consecutive bits of each exponent byte; over
-		 * all eight bits it is the scale factor {@code 2^(e - 127)}. The product is a balanced
-		 * tree, which keeps the graph shallow and every partial product a normal number.
-		 *
-		 * @param e    the exponent bytes
-		 * @param bit  the lowest of the bits
-		 * @param bits the number of bits, a power of two
-		 * @return the products, of the exponents' shape
-		 */
-		private CollectionProducer scale(CollectionProducer e, int bit, int bits) {
-			if (bits > 1) {
-				return scale(e, bit, bits / 2).multiply(scale(e, bit + bits / 2, bits / 2));
-			}
-
-			double weight = 1 << bit;
-			double set = bit == 0 ? 2.0 : Math.scalb(1.0, 1 << (bit - 1));
-			double clear = bit == 0 ? 1.0 : 1.0 / set;
-			return lessThan(e.mod(2.0 * weight), c(weight), c(clear), c(set));
+					.multiply(pow(c(2.0), planes.get(0).subtract(127.0)));
 		}
 	},
 	/** 4-bit floating point blocks of 64 with E4M3 scales; layout known, values not yet decoded. */

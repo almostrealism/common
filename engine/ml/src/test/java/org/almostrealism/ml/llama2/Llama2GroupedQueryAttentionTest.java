@@ -139,27 +139,35 @@ public class Llama2GroupedQueryAttentionTest extends TestSuiteBase {
 	private double[][] run(ByteBuffer buffer) {
 		Llama2Config config = new Llama2Config(buffer);
 		Llama2Weights weights = new Llama2Weights(config, buffer);
-		PackedCollection position = new PackedCollection(shape(1));
+		try (PackedCollection position = new PackedCollection(shape(1));
+			 PackedCollection keyCaches = new PackedCollection(config.keyValueCacheShape());
+			 PackedCollection valueCaches = new PackedCollection(config.keyValueCacheShape())) {
+			keyCaches.clear();
+			valueCaches.clear();
 
-		Map<String, Object> args = new HashMap<>();
-		args.put("settings", config.toPdslSettings());
-		args.put("position", p(position));
+			Map<String, Object> args = new HashMap<>();
+			args.put("settings", config.toPdslSettings());
+			args.put("position", p(position));
+			args.put("key_caches", keyCaches);
+			args.put("value_caches", valueCaches);
 
-		PdslLoader loader = new PdslLoader();
-		Model model = loader.buildModel(loader.parseResource("/pdsl/llama2.pdsl"), "llama2",
-				shape(1, DIM), weights, args);
-		CompiledModel compiled = model.compile(false);
-		try {
-			double[][] logits = new double[TOKENS.length][];
-			for (int step = 0; step < TOKENS.length; step++) {
-				position.fill(step);
-				PackedCollection input = weights.require(CheckpointDecoder.EMBEDDINGS)
-						.range(shape(1, DIM), TOKENS[step] * DIM);
-				logits[step] = compiled.forward(input).toArray();
+			PdslLoader loader = new PdslLoader();
+			Model model = loader.buildModel(loader.parseResource("/pdsl/llama2.pdsl"), "llama2",
+					shape(1, DIM), weights, args);
+			CompiledModel compiled = model.compile(false);
+			try {
+				double[][] logits = new double[TOKENS.length][];
+				for (int step = 0; step < TOKENS.length; step++) {
+					position.fill(step);
+					PackedCollection input = weights.require(CheckpointDecoder.EMBEDDINGS)
+							.range(shape(1, DIM), TOKENS[step] * DIM);
+					logits[step] = compiled.forward(input).toArray();
+				}
+				return logits;
+			} finally {
+				compiled.destroy();
+				model.destroy();
 			}
-			return logits;
-		} finally {
-			compiled.destroy();
 		}
 	}
 

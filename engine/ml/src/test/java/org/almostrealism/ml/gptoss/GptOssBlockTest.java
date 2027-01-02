@@ -288,12 +288,14 @@ public class GptOssBlockTest extends TestSuiteBase {
 		GptOssConfig config = synthetic.getConfig();
 		PackedCollection position = new PackedCollection(1);
 
-		try (StateDictionary published = synthetic.toStateDictionary()) {
+		try (StateDictionary published = synthetic.toStateDictionary();
+			 PackedCollection keyCache = synthetic.cache(rows);
+			 PackedCollection valueCache = synthetic.cache(rows)) {
 			GptOssCheckpoint checkpoint = new GptOssCheckpoint(published, config);
 			CompiledModel compiled = null;
 			try {
 				WeightGroup block = checkpoint.group("model.layers." + LAYER);
-				Model model = synthetic.blockModel(block, rows, position);
+				Model model = synthetic.blockModel(block, keyCache, valueCache, position);
 				compiled = model.compile(false);
 
 				for (int step = 0; step < STEPS; step++) {

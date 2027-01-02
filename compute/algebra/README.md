@@ -89,7 +89,7 @@ data.fill(0.0);                      // Fill with constant
 data.randFill();                     // Fill with uniform random [0,1)
 data.randnFill();                    // Fill with normal distribution
 data.identityFill();                 // Fill as identity matrix (2D only)
-data.fill(pos -> pos[0] * pos[1]);   // Fill with function
+integers(0, 100).into(data.each()).evaluate();  // Index-derived values, on the device
 data.replace(x -> x * 2.0);          // Transform in-place
 ```
 

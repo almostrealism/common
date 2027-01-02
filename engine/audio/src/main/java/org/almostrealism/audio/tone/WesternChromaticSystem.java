@@ -107,4 +107,13 @@ public final class WesternChromaticSystem implements PitchSystem<WesternChromati
 	public WesternChromatic tonic(int pitchClass, int octave) {
 		return keyPosition((octave - 1) * PERIOD + pitchClass + C_ORIGIN_OFFSET);
 	}
+
+	/**
+	 * Removes the {@code A0 -> C1} offset that {@link #tonic(int, int)} adds, so
+	 * a C is pitch class 0.
+	 */
+	@Override
+	public int pitchClass(int absolutePosition) {
+		return Math.floorMod(absolutePosition - C_ORIGIN_OFFSET, PERIOD);
+	}
 }

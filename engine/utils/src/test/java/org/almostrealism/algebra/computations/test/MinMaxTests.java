@@ -2,8 +2,11 @@ package org.almostrealism.algebra.computations.test;
 
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.uml.Signature;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 /**
@@ -58,5 +61,20 @@ public class MinMaxTests extends TestSuiteBase {
 			log(String.valueOf(Math.floor(timeline.toDouble(10 * 4410) / speedUp.toDouble(0))));
 			assertEquals(Math.floor(timeline.toDouble(10 * 4410) / speedUp.toDouble(0)), out.toDouble(10 * 4410));
 		});
+	}
+
+	/** The floors of equally shaped collections share a signature, and so a kernel, and each reads its own collection. */
+	@Test(timeout = 30000)
+	public void floorsOfEqualShapesShareASignature() {
+		CollectionProducer first = floor(cp(pack(1.5, -1.5, 2.0)));
+		CollectionProducer second = floor(cp(pack(3.9, 0.1, -0.1)));
+
+		Assert.assertNotNull(Signature.of(first));
+		Assert.assertEquals(Signature.of(first), Signature.of(second));
+		Assert.assertNotEquals(Signature.of(first), Signature.of(floor(cp(pack(1.5, -1.5)))));
+		Assert.assertNotEquals(Signature.of(first), Signature.of(abs(cp(pack(1.5, -1.5, 2.0)))));
+
+		Assert.assertArrayEquals(new double[] { 1, -2, 2 }, first.evaluate().toArray(), 0.0);
+		Assert.assertArrayEquals(new double[] { 3, 0, -1 }, second.evaluate().toArray(), 0.0);
 	}
 }

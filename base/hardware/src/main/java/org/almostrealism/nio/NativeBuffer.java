@@ -270,6 +270,11 @@ public class NativeBuffer extends DirectMemory implements Destroyable {
 	/**
 	 * Allocates or maps a direct {@link ByteBuffer} for the given size.
 	 *
+	 * <p>For shared memory, the hook that deletes the region's file at shutdown is registered
+	 * before the region is mapped. Registering it can fail (once the JVM has begun shutting
+	 * down), and failing after the mapping exists would leave a mapping that no buffer, and so
+	 * no tracked allocation, can ever release.</p>
+	 *
 	 * @param provider       Provider whose shared-memory operations map a named region
 	 * @param bytes          Number of bytes to allocate
 	 * @param sharedLocation Shared memory path, or null for private allocation
@@ -277,11 +282,9 @@ public class NativeBuffer extends DirectMemory implements Destroyable {
 	 */
 	protected static ByteBuffer buffer(NativeMemoryProvider provider, int bytes, String sharedLocation) {
 		if (sharedLocation != null) {
-			ByteBuffer buffer = provider.mapSharedMemory(sharedLocation, bytes)
-					.order(ByteOrder.nativeOrder());
 			Runtime.getRuntime().addShutdownHook(
 					new Thread(() -> new File(sharedLocation).delete()));
-			return buffer;
+			return provider.mapSharedMemory(sharedLocation, bytes).order(ByteOrder.nativeOrder());
 		} else {
 			return ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());
 		}
@@ -290,24 +293,30 @@ public class NativeBuffer extends DirectMemory implements Destroyable {
 	/**
 	 * Creates a typed native buffer with the precision determined by the given provider.
 	 *
+	 * <p>Only the provider calls this, from {@link NativeMemoryProvider#createMemory(int, long)},
+	 * with the bytes it reserved for the block, so that every buffer is created through the
+	 * provider's allocation and has exactly the size the provider counts for it.</p>
+	 *
 	 * @param provider       Provider that determines the number precision
-	 * @param len            Number of elements to allocate
+	 * @param bytes          Capacity of the buffer in bytes, as reserved by the provider
 	 * @param sharedLocation Shared memory path, or null for private allocation
 	 * @return New {@link NativeBuffer} wrapping a typed direct buffer
 	 * @throws HardwareException If the provider's precision is not supported
 	 */
-	public static NativeBuffer create(NativeMemoryProvider provider, int len, String sharedLocation) {
-		if (provider.getPrecision() == Precision.FP16) {
-			ByteBuffer bufferByte = buffer(provider, len * 2, sharedLocation);
-			return new NativeBuffer(provider, bufferByte, bufferByte.asShortBuffer(), sharedLocation);
-		} else if (provider.getPrecision() == Precision.FP32) {
-			ByteBuffer bufferByte = buffer(provider, len * 4, sharedLocation);
-			return new NativeBuffer(provider, bufferByte, bufferByte.asFloatBuffer(), sharedLocation);
-		} else if (provider.getPrecision() == Precision.FP64) {
-			ByteBuffer bufferByte = buffer(provider, len * 8, sharedLocation);
-			return new NativeBuffer(provider, bufferByte, bufferByte.asDoubleBuffer(), sharedLocation);
-		} else {
+	static NativeBuffer create(NativeMemoryProvider provider, int bytes, String sharedLocation) {
+		Precision precision = provider.getPrecision();
+		if (precision != Precision.FP16 && precision != Precision.FP32 && precision != Precision.FP64) {
 			throw new HardwareException("Unsupported precision");
+		}
+
+		ByteBuffer bufferByte = buffer(provider, bytes, sharedLocation);
+
+		if (precision == Precision.FP16) {
+			return new NativeBuffer(provider, bufferByte, bufferByte.asShortBuffer(), sharedLocation);
+		} else if (precision == Precision.FP32) {
+			return new NativeBuffer(provider, bufferByte, bufferByte.asFloatBuffer(), sharedLocation);
+		} else {
+			return new NativeBuffer(provider, bufferByte, bufferByte.asDoubleBuffer(), sharedLocation);
 		}
 	}
 }

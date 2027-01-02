@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -176,6 +177,62 @@ public class PdslTutorialExamplesTest extends TestSuiteBase {
 		int dim = 4;
 		int hidden = 8;
 		int vocab = 16;
+		Model model = toyDecoder(dim, hidden, vocab, 0.0,
+				weights(1), weights(2, 8, dim), weights(2, 8, dim));
+		Assert.assertEquals(4, model.getBlocks().size());
+		Assert.assertArrayEquals(new int[] { 1, vocab }, model.getOutputShape().extent());
+	}
+
+	/**
+	 * Running the final model at one position writes that row of each layer's own slice of the
+	 * caches the caller passed, and no other row. Destroying the model leaves the caches, which the
+	 * page says the caller owns.
+	 */
+	@Test(timeout = 120000)
+	public void finalModelWritesEachLayersSliceOfTheCallersCaches() {
+		int dim = 4;
+		int seqLen = 8;
+		int step = 3;
+
+		try (PackedCollection position = weights(1);
+			 PackedCollection keyCaches = weights(2, seqLen, dim);
+			 PackedCollection valueCaches = weights(2, seqLen, dim);
+			 PackedCollection input = weights(1, dim)) {
+			position.fill(step);
+			input.fill(1.0);
+
+			try (Model model = toyDecoder(dim, 8, 16, 0.5, position, keyCaches, valueCaches);
+				 CompiledModel compiled = model.compile(false)) {
+				compiled.forward(input);
+			}
+
+			for (PackedCollection caches : List.of(keyCaches, valueCaches)) {
+				Assert.assertFalse("the model released the caller's caches", caches.isDestroyed());
+				double[] values = caches.toArray();
+				for (int i = 0; i < values.length; i++) {
+					int row = (i / dim) % seqLen;
+					Assert.assertEquals("layer " + i / (seqLen * dim) + " row " + row + " written",
+							row == step, values[i] != 0.0);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Builds the page's final model from a two-layer synthetic checkpoint, with two heads and eight
+	 * positions.
+	 *
+	 * @param dim         the width of the model
+	 * @param hidden      the width of the feed-forward layer
+	 * @param vocab       the vocabulary size
+	 * @param value       the value every weight holds
+	 * @param position    the position the model reads
+	 * @param keyCaches   the key caches, {@code [2, 8, dim]}
+	 * @param valueCaches the value caches, {@code [2, 8, dim]}
+	 * @return the model
+	 */
+	private static Model toyDecoder(int dim, int hidden, int vocab, double value, PackedCollection position,
+									PackedCollection keyCaches, PackedCollection valueCaches) {
 		Map<String, PackedCollection> tensors = new HashMap<>();
 		for (int layer = 0; layer < 2; layer++) {
 			String prefix = "layers." + layer + ".";
@@ -190,6 +247,7 @@ public class PdslTutorialExamplesTest extends TestSuiteBase {
 		}
 		tensors.put("norm.weight", weights(dim));
 		tensors.put("lm_head.weight", weights(vocab, dim));
+		tensors.values().forEach(tensor -> tensor.fill(value));
 
 		Map<String, Object> settings = new HashMap<>();
 		settings.put("dim", dim);
@@ -198,14 +256,14 @@ public class PdslTutorialExamplesTest extends TestSuiteBase {
 
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", settings);
-		args.put("position", weights(1));
+		args.put("position", position);
+		args.put("key_caches", keyCaches);
+		args.put("value_caches", valueCaches);
 
 		List<String> programs = programs();
 		PdslLoader loader = new PdslLoader();
-		Model model = loader.buildModel(loader.parse(programs.get(programs.size() - 1)), "toy_decoder",
+		return loader.buildModel(loader.parse(programs.get(programs.size() - 1)), "toy_decoder",
 				new TraversalPolicy(1, dim), new StateDictionary(tensors), args);
-		Assert.assertEquals(4, model.getBlocks().size());
-		Assert.assertArrayEquals(new int[] { 1, vocab }, model.getOutputShape().extent());
 	}
 
 	/** An {@code accum} in a model body is rejected with the message the page quotes. */
@@ -399,6 +457,8 @@ public class PdslTutorialExamplesTest extends TestSuiteBase {
 	 * @return the tensor
 	 */
 	private static PackedCollection weights(int... dims) {
-		return new PackedCollection(new TraversalPolicy(dims));
+		PackedCollection tensor = new PackedCollection(new TraversalPolicy(dims));
+		tensor.clear();
+		return tensor;
 	}
 }

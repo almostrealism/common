@@ -28,7 +28,6 @@ import org.almostrealism.hardware.MemoryDataFeatures;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.benchmark.KernelBindingRecorder;
 import org.almostrealism.hardware.computations.Assignment;
-import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -39,13 +38,12 @@ import java.util.function.Supplier;
 
 /**
  * Verifies {@link MemoryDataFeatures#copy(String, Supplier, Supplier, int)}, and the
- * {@link Assignment} between counted {@link DynamicProducerForMemoryData}s that it creates when
- * {@link MemoryDataFeatures#enableAssignmentCopy} is on. That setting is fixed when the interface is
- * initialized, so the tests of the assignment build it with {@link #supplierAssignment}, and those
- * of {@code copy} hold for either value. The assignment has one kernel thread per element, so a copy
+ * {@link Assignment} between counted {@link DynamicProducerForMemoryData}s that it creates, which
+ * the tests of the assignment build directly with {@link #supplierAssignment}. The assignment has one
+ * kernel thread per element, so a copy
  * longer than {@link ScopeSettings#maxStatements} is a kernel of the same size as a short one; the
  * memory each supplier returns is resolved every time the copy runs; offsets of the supplied memory
- * are honored; it writes what a {@link MemoryDataCopy} writes; and it orders
+ * are honored; it writes the source into exactly the range it is given; and it orders
  * correctly against a computation that reads its destination in the same {@link OperationList}.
  */
 public class SupplierCopyTest extends TestSuiteBase {
@@ -134,24 +132,24 @@ public class SupplierCopyTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A copy into a range of a larger collection writes exactly what a {@link MemoryDataCopy} of the
-	 * same suppliers writes, for a length longer than {@link ScopeSettings#maxStatements}.
+	 * A copy into a range of a larger collection writes the source into that range and leaves the
+	 * elements before it untouched, for a length longer than {@link ScopeSettings#maxStatements}.
 	 */
 	@Test(timeout = 120000)
-	public void matchesMemoryDataCopy() {
+	public void copyIntoRangeWritesOnlyThatRange() {
 		int n = ScopeSettings.maxStatements + 17;
 
 		try (PackedCollection source = integers(0, n).multiply(0.5).add(3.0).evaluate();
-			 PackedCollection viaCopy = new PackedCollection(n + 5);
-			 PackedCollection viaMemoryCopy = new PackedCollection(n + 5)) {
+			 PackedCollection viaCopy = new PackedCollection(n + 5)) {
 			PackedCollection copyTarget = viaCopy.range(shape(n), 5);
-			PackedCollection memoryCopyTarget = viaMemoryCopy.range(shape(n), 5);
 
 			supplierAssignment(n, () -> copyTarget, () -> source).get().run();
-			new MemoryDataCopy("parity memory copy", () -> source, () -> memoryCopyTarget, n)
-					.get().run();
 
-			Assert.assertArrayEquals(viaMemoryCopy.toArray(), viaCopy.toArray(), 0.0);
+			double[] expected = new double[n + 5];
+			for (int i = 0; i < n; i++) {
+				expected[5 + i] = 3.0 + 0.5 * i;
+			}
+			Assert.assertArrayEquals(expected, viaCopy.toArray(), 0.0);
 			Assert.assertEquals(3.0 + 0.5 * (n - 1), viaCopy.toDouble(n + 4), 0.0);
 		}
 	}
@@ -281,6 +279,20 @@ public class SupplierCopyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A copy is an {@link Assignment}, whether it is given suppliers, collections or a computed
+	 * source: there is no other copy operation.
+	 */
+	@Test(timeout = 60000)
+	public void copyIsAssignment() {
+		try (PackedCollection src = new PackedCollection(4);
+			 PackedCollection dst = new PackedCollection(4)) {
+			Assert.assertEquals(Assignment.class, copy(() -> src, () -> dst, 4).getClass());
+			Assert.assertEquals(Assignment.class, copy(p(src), p(dst), 4).getClass());
+			Assert.assertEquals(Assignment.class, copy(cp(src).add(1.0), p(dst), 4).getClass());
+		}
+	}
+
+	/**
 	 * A copy of more elements than one kernel thread may write is the same operation, with one unit
 	 * of work per element, and has the same result whether it is given suppliers or producers.
 	 */
@@ -332,21 +344,30 @@ public class SupplierCopyTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A copy of fewer elements than its target has is rejected when it would be an {@link Assignment},
-	 * which writes its whole destination, and otherwise writes only the requested leading elements.
+	 * A copy of fewer elements than its target has is rejected when it is created, because an
+	 * {@link Assignment} writes its whole destination, and the target is left as it was.
 	 */
 	@Test(timeout = 120000)
 	public void producerCopyIntoLongerTarget() {
 		try (PackedCollection src = integers(1, 5).evaluate();
 			 PackedCollection dst = new PackedCollection(8)) {
-			if (enableAssignmentCopy) {
-				IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
-						() -> copy("partial", p(src), p(dst), 4));
-				Assert.assertTrue(e.getMessage(), e.getMessage().contains("Cannot copy 4"));
-			} else {
-				copy("partial", p(src), p(dst), 4).get().run();
-				Assert.assertArrayEquals(new double[] { 1, 2, 3, 4, 0, 0, 0, 0 }, dst.toArray(), 0.0);
-			}
+			IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+					() -> copy("partial", p(src), p(dst), 4));
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("Cannot copy 4"));
+			Assert.assertArrayEquals(new double[] { 0, 0, 0, 0, 0, 0, 0, 0 }, dst.toArray(), 0.0);
+		}
+	}
+
+	/**
+	 * A copy into a range of a longer target writes that range and leaves the rest of the target as
+	 * it was, which is how a caller writes part of a target whichever form of copy is used.
+	 */
+	@Test(timeout = 120000)
+	public void producerCopyIntoRange() {
+		try (PackedCollection src = integers(1, 5).evaluate();
+			 PackedCollection dst = new PackedCollection(8).fill(9.0)) {
+			copy("range", p(src), p(dst.range(shape(4), 2)), 4).get().run();
+			Assert.assertArrayEquals(new double[] { 9, 9, 1, 2, 3, 4, 9, 9 }, dst.toArray(), 0.0);
 		}
 	}
 

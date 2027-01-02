@@ -43,6 +43,11 @@ import java.util.function.Consumer;
  * <p>The checkpoint is read by {@link #load(String, String)}, so unlike other {@link CheckpointDecoder}s it is owned
  * here: {@link #destroy()} releases it together with the compiled decoder.</p>
  *
+ * <p>An instance owns what it builds to generate with: {@link #destroy()} releases the generator,
+ * then the compiled transformer, the transformer it was compiled from, and the caches and position
+ * they read, and finally the checkpoint. An instance cannot generate after it is destroyed;
+ * destroying it again is harmless.</p>
+ *
  * @author Michael Murray
  * @see Llama2Config
  * @see Llama2Weights
@@ -124,14 +129,14 @@ public class Llama2 extends CheckpointDecoder<Llama2Config, Llama2Weights> {
 	/**
 	 * Builds and compiles the decoder of a checkpoint, then reads the tokenizer. If the tokenizer
 	 * cannot be read, the compiled decoder is released before the failure is rethrown; the
-	 * checkpoint is released by {@link #load(String, String)}, which read it.
+	 * checkpoint is released by the caller that read it, such as {@link #load(String, String)}.
 	 *
 	 * @param weights   the checkpoint, owned and released by this decoder once it is constructed
 	 * @param tokenizer path to the tokenizer binary file
 	 * @param profile   the profile to record the compiled operations in
 	 * @throws IOException if the tokenizer cannot be read
 	 */
-	private Llama2(Llama2Weights weights, String tokenizer, OperationProfile profile) throws IOException {
+	protected Llama2(Llama2Weights weights, String tokenizer, OperationProfile profile) throws IOException {
 		super(weights.getConfig(), weights, profile);
 		this.profile = profile;
 

@@ -159,6 +159,16 @@ Both count the arguments each input takes with `MemoryDataArgumentMap.getArgumen
 applies the aggregate folding rule and counts an isolation target as one argument, and test the
 total with `MemoryDataArgumentMap.fitsArgumentLimit`.
 
+### Concatenations Read by Reductions
+
+One element of a concatenation is a chain of conditionals that reads every input. A reduction that
+is unrolled in its consumer's expression embeds that chain once per element it combines, so the
+compile time grows with the number of inputs multiplied by the expansion width of the consumer.
+`CollectionConcatenateComputation.isIsolationTarget` therefore isolates a concatenation of
+several inputs once that product is large, provided the consumer reads at least as many
+elements as the concatenation has. Joining a batch of collections as the input of a reduction
+needs no buffer filled by hand: pass `concat(...)` and let `Process.optimize` place the boundary.
+
 ## Optimization Flow
 
 ```

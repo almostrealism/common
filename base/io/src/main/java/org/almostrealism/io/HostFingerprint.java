@@ -55,7 +55,7 @@ public final class HostFingerprint {
         StringBuilder sb = new StringBuilder();
         sb.append(hostname()).append(" (").append(hostAddress()).append(") | ")
           .append(osName()).append(" on ").append(sysProp("os.arch"))
-          .append(new File("/.dockerenv").exists() ? " (docker)" : " (no docker)").append('\n');
+          .append(" (").append(container(new File("/"))).append(")").append('\n');
         sb.append(sysProp("user.name")).append(":[")
           .append(sysProp("user.dir")).append("]\n");
         sb.append("java ").append(sysProp("java.version"))
@@ -75,6 +75,20 @@ public final class HostFingerprint {
      */
     public static String node() {
         return hostname() + " (" + hostAddress() + ")";
+    }
+
+    /**
+     * Returns which container engine a file system belongs to, from the marker file each
+     * engine leaves in its containers. Podman's marker is looked for first because podman
+     * may leave docker's as well.
+     *
+     * @param root the root of the file system
+     * @return {@code "podman"}, {@code "docker"}, or {@code "no container"}
+     */
+    static String container(File root) {
+        if (new File(root, "run/.containerenv").exists()) return "podman";
+        if (new File(root, ".dockerenv").exists()) return "docker";
+        return "no container";
     }
 
     /** Returns a normalised OS name — Linux/macOS/Windows, falling through to the raw property otherwise. */

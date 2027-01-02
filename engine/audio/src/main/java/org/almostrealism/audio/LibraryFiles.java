@@ -33,11 +33,12 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * The audio files of an {@link AudioLibrary}, addressed by content: the file tree the library is
- * rooted in together with the {@link ContentIndex} that maps each content identifier to the file
- * holding it.
+ * The audio files of a folder, addressed by content: the file tree the folder is listed as
+ * together with the {@link ContentIndex} that maps each content identifier to the file holding
+ * it. Each {@link AudioLibrary} keeps its files this way, and so can any other folder whose audio
+ * is referenced by content identifier, such as a folder that rendered audio is written to.
  *
- * <p>Every lookup by identifier goes through here. The index only ever accelerates a hit: a miss,
+ * <p>Every lookup by identifier in such a folder goes through here. The index only ever accelerates a hit: a miss,
  * or an entry naming a file that has since gone, falls through to a search of the tree, so a stale
  * index costs a lookup its shortcut but never its correctness. The index is rebuilt by
  * {@link #indexFiles()} or, as a side effect of the walk it already makes, by {@link #rescan}.</p>
@@ -45,23 +46,23 @@ import java.util.stream.Stream;
  * @see AudioLibrary#fileFor(String)
  * @see AudioLibrary#refresh()
  */
-class LibraryFiles {
-	/** The file tree providing access to the audio files of the library. */
+public class LibraryFiles {
+	/** The file tree providing access to the audio files of the folder. */
 	private final FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root;
 
 	/** Where each identifier's content is, once the tree has been indexed. */
 	private final ContentIndex index = new ContentIndex();
 
 	/**
-	 * Creates the files of a library rooted in the given tree, with no index yet.
+	 * Creates the files of a folder listed as the given tree, with no index yet.
 	 *
-	 * @param root the file tree the library is rooted in
+	 * @param root the file tree the folder is listed as
 	 */
-	LibraryFiles(FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root) {
+	public LibraryFiles(FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root) {
 		this.root = root;
 	}
 
-	/** Returns the file tree the library is rooted in. */
+	/** Returns the file tree the folder is listed as. */
 	FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> getRoot() { return root; }
 
 	/** Returns the content index of the tree. */
@@ -95,10 +96,12 @@ class LibraryFiles {
 	 * @return the provider, or {@code null} if no file in the tree has that content
 	 */
 	WaveDataProvider find(String identifier) {
-		return providers()
-				.filter(f -> Objects.equals(identifier, f.getIdentifier()))
-				.findFirst()
-				.orElse(null);
+		return holding(identifier).findFirst().orElse(null);
+	}
+
+	/** Returns the providers of the tree whose content identifier is the given one, hashing files as they are reached. */
+	private Stream<FileWaveDataProvider> holding(String identifier) {
+		return providers().filter(f -> Objects.equals(identifier, f.getIdentifier()));
 	}
 
 	/**
@@ -108,17 +111,25 @@ class LibraryFiles {
 	 * @param identifier the content identifier to resolve
 	 * @return the file, or {@code null} if the identifier is blank, unknown, or names a file that is gone
 	 */
-	File fileFor(String identifier) {
+	public File fileFor(String identifier) { return fileFor(identifier, file -> true); }
+
+	/**
+	 * Resolves a content identifier to an existing file backing it that a caller accepts, from the
+	 * index when it holds one and by searching the tree otherwise. A copy the caller does not accept
+	 * never hides one it does, whether the index or the tree holds them.
+	 *
+	 * @param identifier the content identifier to resolve
+	 * @param included   which files the caller accepts
+	 * @return the file, or {@code null} if the identifier is blank or no existing accepted file has it
+	 */
+	File fileFor(String identifier, Predicate<File> included) {
 		if (identifier == null || identifier.isBlank()) return null;
 
-		File indexed = index.fileFor(identifier);
+		File indexed = index.fileFor(identifier, included);
 		if (indexed != null) return indexed;
 
-		WaveDataProvider provider = find(identifier);
-		if (provider == null) return null;
-
-		File file = new File(provider.getKey());
-		return file.isFile() ? file : null;
+		return holding(identifier).map(provider -> new File(provider.getKey()))
+				.filter(File::isFile).filter(included).findFirst().orElse(null);
 	}
 
 	/**
@@ -137,22 +148,42 @@ class LibraryFiles {
 	 *
 	 * @return the number of identifiers indexed
 	 */
-	int indexFiles() {
+	public int indexFiles() {
 		ContentIndex.Builder builder = index.builder();
 		providers().forEach(builder::record);
 		return builder.install();
 	}
 
 	/**
-	 * Indexes a single file under its content identifier, without walking the tree.
+	 * Indexes the tree unless a walk of it (by {@link #indexFiles()} or {@link #rescan}) is
+	 * already in the index. A caller that arrives while another is indexing here waits for
+	 * that walk rather than making its own.
+	 */
+	synchronized void ensureIndexed() {
+		if (!index.isComplete()) indexFiles();
+	}
+
+	/**
+	 * Indexes a single file under its content identifier, without walking the tree. The file
+	 * is identified by its current bytes: whatever was cached about its path is forgotten first,
+	 * because a file is indexed this way exactly when new content has just been placed there (a
+	 * sample added, moved or renamed onto the path), so an identity cached for the path describes
+	 * content that is no longer there. A file that cannot be read is forgotten by the index, so
+	 * no identifier resolves to content it no longer holds.
 	 *
 	 * @param file the file to index; {@code null} indexes nothing
 	 * @return the identifier it was indexed under, or {@code null} if none
 	 */
 	String indexFile(File file) {
 		if (file == null) return null;
+		FileWaveDataProvider.forgetFile(file);
 		String identifier = new FileWaveDataProvider(file).getIdentifier();
-		index.put(identifier, file);
+		if (identifier == null) {
+			index.forget(file);
+		} else {
+			index.put(identifier, file);
+		}
+
 		return identifier;
 	}
 

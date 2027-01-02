@@ -17,6 +17,7 @@
 package org.almostrealism.audio.format;
 
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.hardware.HardwareException;
 
 import java.io.File;
 import java.io.IOException;
@@ -54,7 +55,7 @@ public enum AudioFileType {
 	/** FLAC, lossless. */
 	FLAC(new FlacFileDecoder(), ".flac"),
 
-	/** MPEG-1 audio layer III (and layers I/II). */
+	/** MPEG audio: MPEG-1 layers I to III, and MPEG-2 and MPEG-2.5 layer III. */
 	MP3(new Mp3FileDecoder(), ".mp3");
 
 	/** Every supported extension, lowercase with a leading dot, in declaration order. */
@@ -153,16 +154,21 @@ public enum AudioFileType {
 	}
 
 	/**
-	 * Decodes a file with the decoder its extension selects.
+	 * Decodes a file with the decoder its extension selects. The samples are staged in
+	 * device memory; a failure to do that, such as reaching the memory limit, says nothing
+	 * about the file, so it is thrown as it is rather than reported as a damaged file.
 	 *
 	 * @param file the file to decode
 	 * @return the decoded audio
-	 * @throws IOException if the extension is not supported or the file cannot be read
+	 * @throws IOException       if the extension is not supported or the file cannot be read
+	 * @throws HardwareException if the decoded samples could not be staged
 	 */
 	public static WaveData decode(File file) throws IOException {
 		AudioFileDecoder decoder = require(file).decoder;
 		try {
 			return decoder.decode(file);
+		} catch (HardwareException e) {
+			throw e;
 		} catch (RuntimeException e) {
 			throw malformed(file, e);
 		}

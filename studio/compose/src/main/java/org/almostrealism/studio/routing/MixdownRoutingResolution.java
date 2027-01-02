@@ -16,6 +16,7 @@
 
 package org.almostrealism.studio.routing;
 
+import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.dsl.PdslNode;
 
 import java.util.Objects;
@@ -98,6 +99,20 @@ public final class MixdownRoutingResolution {
 	 * @return the parsed program
 	 */
 	public PdslNode.Program getProgram() { return program; }
+
+	/**
+	 * Parses the document {@link #getProgram()} came from — the requested routing's when it is
+	 * in use, the bundled default's otherwise — again with {@code loader}. Used to build the same
+	 * program through a loader that records a {@link org.almostrealism.dsl.PdslTrace}, whose
+	 * source, token and parse stages are recorded only when the loader itself parses.
+	 *
+	 * @param loader the loader to parse with
+	 * @return the parsed program
+	 * @throws org.almostrealism.dsl.PdslParseException if the document does not parse
+	 */
+	public PdslNode.Program parseWith(PdslLoader loader) {
+		return (isFallback() ? MixdownRouting.bundledDefault() : requested).parse(loader);
+	}
 
 	/**
 	 * Returns whether the requested routing was rejected and the bundled default is used.

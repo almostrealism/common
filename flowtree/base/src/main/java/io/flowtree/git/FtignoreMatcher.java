@@ -28,8 +28,8 @@ import java.util.Set;
  * <p>A directory that contains a file named {@value #MARKER_FILE_NAME} is
  * marked, recursively: that directory and everything beneath it is ignored.
  * Presence of the marker is what matters — the contents of the marker file are
- * not interpreted. A purely generated or bookkeeping directory (the
- * vendor-promotion inventory, for one) carries the marker so that a commit
+ * not interpreted. A purely generated or bookkeeping directory carries the
+ * marker so that a commit
  * touching only such directories counts as "no change that requires review"
  * everywhere FlowTree or CI asks whether something changed.</p>
  *

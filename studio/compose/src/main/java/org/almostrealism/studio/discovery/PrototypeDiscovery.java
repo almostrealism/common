@@ -23,6 +23,7 @@ import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsStore;
 import org.almostrealism.studio.persistence.AudioLibraryPersistence;
 import org.almostrealism.studio.persistence.LibraryDestination;
+import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.audio.similarity.AudioSimilarityGraph;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.audio.similarity.SimilarityNode;
@@ -176,7 +177,7 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 			List<Audio.AudioLibraryData> libraryDataList = destination.load();
 			for (Audio.AudioLibraryData libraryData : libraryDataList) {
 				for (Map.Entry<String, Audio.WaveDetailData> entry : libraryData.getInfoMap().entrySet()) {
-					WaveDetails details = AudioLibraryPersistence.decode(entry.getValue());
+					WaveDetails details = ProtobufWaveDetailsStore.decode(entry.getValue(), true);
 					if (hasFeatures(details)) {
 						allDetails.add(details);
 					}
@@ -637,7 +638,7 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 			int positiveCount = 0;
 			for (WaveDetailsStore.NeighborResult neighbor : neighbors) {
 				if (!neighbor.identifier().equals(details.getIdentifier())) {
-					double sim = (double) neighbor.similarity();
+					double sim = neighbor.similarity();
 					details.getSimilarities().put(neighbor.identifier(), sim);
 					if (DIAGNOSTICS_ENABLED) {
 						neighborCount++;

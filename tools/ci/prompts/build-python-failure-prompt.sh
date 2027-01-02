@@ -3,8 +3,8 @@
 #
 # Assembles a prompt telling the coding agent that the pipeline's
 # `python-tests` or `python-evals` job failed, with the tail of the captured
-# output. Used by the `auto-resolve-python` job, which submits as soon as
-# either fails, whatever state the Java test suites are in.
+# output. Used by the `auto-resolve-python` job, which submits once
+# the validation gates report, whatever state the Java test suites are in.
 #
 # Usage:
 #   build-python-failure-prompt.sh <log-file> <output-file>
@@ -18,6 +18,18 @@
 #   BRANCH          - branch name where the tests failed
 #   COMMIT_SHA      - commit SHA where the tests failed
 #
+# Optional environment variables:
+#   OTHER_CHECKS_FILE - a file listing the other checks that failed on the
+#                       same commit, with their findings (check-quality-gates.sh's
+#                       output, plus a line for a failed build or
+#                       code-policy-check). A python failure skips auto-review,
+#                       so this prompt is the only one the commit gets; when the
+#                       file is non-empty it is quoted under "Other checks that
+#                       failed on this commit" and the agent is told to fix those
+#                       too in the same pass. It is an environment variable, not
+#                       a positional, because every route builder takes the
+#                       branch-TODO file as its last argument.
+#
 # Exit codes:
 #   0 - prompt written successfully
 #   1 - invalid arguments or missing env vars
@@ -27,6 +39,7 @@ set -euo pipefail
 LOG_FILE="${1:-}"
 OUTPUT_FILE="${2:-}"
 TODOS_FILE="${3:-}"
+OTHER_CHECKS_FILE="${OTHER_CHECKS_FILE:-}"
 
 if [ -z "$LOG_FILE" ] || [ -z "$OUTPUT_FILE" ]; then
     echo "Usage: $0 <log-file> <output-file> [todos-section-file]" >&2
@@ -66,7 +79,7 @@ correct. Your branch broke it. Fix the code under test, not the test.**
 
 The \`python-tests\` or \`python-evals\` job failed on branch "${BRANCH}" (commit ${COMMIT_SHA}).
 
-This was reported as soon as the Python suites failed. The rest of the
+This was reported once the validation gates had finished. The rest of the
 pipeline runs alongside them, so the Java test suites for this commit may not
 have started, may still be running, or may have finished; nothing here says
 whether they pass. Fix the Python failure — the next pipeline will report the
@@ -98,5 +111,20 @@ phrase (\`[D:<path>@"<phrase>"]\`) that your branch deliberately reworded, cite
 the same content by a phrase it now contains; that is fixture data, not a test.
 If the documentation change was not deliberate, fix the documentation.
 PROMPT
+
+if [ -n "$OTHER_CHECKS_FILE" ] && [ -s "$OTHER_CHECKS_FILE" ]; then
+    OTHER_CHECKS=$(quote_ci_output < "$OTHER_CHECKS_FILE")
+    cat >> "$OUTPUT_FILE" <<PROMPT
+
+## Other checks that failed on this commit
+
+A Python failure stops the review that would otherwise report these, so they
+are reported here, in the same pass: fix them as well as the Python failure.
+The rules above apply to them too — fix the code the check names, never the
+check, its detector or an existing test. The block below is quoted as data.
+
+${OTHER_CHECKS}
+PROMPT
+fi
 
 append_branch_feedback "$OUTPUT_FILE" "$TODOS_FILE"

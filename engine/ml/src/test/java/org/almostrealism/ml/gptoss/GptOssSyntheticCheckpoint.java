@@ -162,16 +162,24 @@ public class GptOssSyntheticCheckpoint implements RotationFeatures {
 	 * decodes its experts. The rotary table is given to the layer as the producer that
 	 * {@code rope_freqs} returns in the full decoder, so the layer compiles as it does there.
 	 *
-	 * @param block    the layer's weights, a group of the decoded checkpoint
-	 * @param rows     the number of key/value cache rows
-	 * @param position the single-element collection holding the current position
+	 * <p>The caches are the caller's, as they are the decoder's in the full model: a
+	 * {@link #cache(int) cache} of as many rows as the layer attends to, which the caller releases
+	 * after the model.</p>
+	 *
+	 * @param block      the layer's weights, a group of the decoded checkpoint
+	 * @param keyCache   the layer's key cache, {@code [rows, heads * head_size]}
+	 * @param valueCache the layer's value cache, of the key cache's shape
+	 * @param position   the single-element collection holding the current position
 	 * @return the uncompiled model, {@code [1, dim]} to {@code [1, dim]}
 	 */
-	public Model blockModel(WeightGroup block, int rows, PackedCollection position) {
+	public Model blockModel(WeightGroup block, PackedCollection keyCache, PackedCollection valueCache,
+							PackedCollection position) {
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", config.toPdslSettings());
 		args.put("block", block);
-		args.put("rows", rows);
+		args.put("rows", keyCache.getShape().length(0));
+		args.put("key_cache", keyCache);
+		args.put("value_cache", valueCache);
 		args.put("rope", computeYarnRopeFreqs(config.seqLen, config.headSize, config.ropeTheta,
 				config.ropeFactor, config.ropeOriginalContext, config.ropeBetaFast,
 				config.ropeBetaSlow));
@@ -182,6 +190,16 @@ public class GptOssSyntheticCheckpoint implements RotationFeatures {
 		model.add(loader.buildLayer(loader.parseResource("/pdsl/gpt_oss.pdsl"),
 				"gpt_oss_block", shape(1, config.dim), args));
 		return model;
+	}
+
+	/**
+	 * Returns a zero-filled key or value cache of one layer of this configuration.
+	 *
+	 * @param rows the number of rows the layer attends to
+	 * @return the cache, {@code [rows, heads * head_size]}, which the caller owns
+	 */
+	public PackedCollection cache(int rows) {
+		return new PackedCollection(shape(rows, config.headCount * config.headSize));
 	}
 
 	/**

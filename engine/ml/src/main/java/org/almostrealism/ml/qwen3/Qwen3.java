@@ -158,9 +158,9 @@ public class Qwen3 extends CheckpointDecoder<Qwen3Config, StateDictionary> {
 	 */
 	private static Qwen3Config inferConfigFromWeights(StateDictionary stateDict) {
 		// Get embedding shape to determine dim and vocabSize
-		PackedCollection embeddings = stateDict.get("model.embed_tokens.weight");
+		PackedCollection embeddings = stateDict.get(EMBEDDINGS);
 		if (embeddings == null) {
-			throw new IllegalArgumentException("Cannot find model.embed_tokens.weight in StateDictionary");
+			throw new IllegalArgumentException("Cannot find " + EMBEDDINGS + " in StateDictionary");
 		}
 
 		int vocabSize = embeddings.getShape().length(0);
@@ -190,7 +190,7 @@ public class Qwen3 extends CheckpointDecoder<Qwen3Config, StateDictionary> {
 		// Use default values for seqLen (128K) and sharedWeights
 		int seqLen = 131072;  // 128K
 		boolean sharedWeights = !stateDict.containsKey("lm_head.weight") ||
-				stateDict.get("lm_head.weight") == stateDict.get("model.embed_tokens.weight");
+				stateDict.get("lm_head.weight") == stateDict.get(EMBEDDINGS);
 		double ropeTheta = 1000000.0;
 
 		Console.root().println("Inferred config: dim=" + dim + ", hiddenDim=" + hiddenDim +

@@ -255,7 +255,7 @@ jobs:
 
           # Drop paths under a directory marked .ftignore from a changed-file
           # list read on stdin, so a change touching only such bookkeeping
-          # directories (the vendor-promotion inventory, for one) never on its
+          # directories (generated or bookkeeping trees) never on its
           # own sets code_changed or a layer flag and so never launches the test
           # pipeline. Every path-based flag below pipes its diff through this one
           # filter, so an ignored-only change cannot set any of them. Markers are
@@ -422,10 +422,20 @@ jobs:
           # edit (e.g. narrowing a COPY glob) must re-run these tests — a prior
           # packaging drift broke ar-manager startup with "No module named
           # 'config'" and slipped through because no .py file changed with it.
+          #
+          # The goal-decomposition workflow and the scripts behind its
+          # never-two-at-once guarantee are pinned by
+          # tools/tests/test_goal_decomposition.py and
+          # test_decomposition_exclusivity.py. None of them is a .py file, so a
+          # change that only removes the concurrency group, the wait or the
+          # in-flight refusal would otherwise skip the suites that catch it.
           # HpcRiskGate.java is the rules source tools/ci/hpc_review_gate.py
           # ports; its parity suite must run when the Java rules change.
           PY_FILES=$(git diff --name-only "$BASE" HEAD -- \
             '*.py' 'tools/mcp/requirements.txt' 'tools/mcp/*/Dockerfile' \
+            '.github/workflows/goal-decomposition.yaml' \
+            'tools/ci/submit-agent-job.sh' 'tools/ci/workstream-idle.sh' \
+            'tools/ci/wait-for-idle-workstream.sh' \
             'flowtree/runtime/src/main/java/io/flowtree/jobs/HpcRiskGate.java' \
             | filter_ignored)
           if [ -n "$PY_FILES" ]; then
@@ -556,7 +566,7 @@ jobs:
           # validates the FlowTree agent docker-compose configuration and its
           # validator. Gate it on the specific inputs it checks so it is
           # skipped (treated as passing) when none of them change. DockerNode
-          # and DockerCliContainerLauncher own the per-job launch isolation the
+          # and the docker and podman launchers own the per-job isolation the
           # compose file used to express, so a change to them runs it too. They
           # are matched by file name in any flowtree module (a pathspec `*`
           # crosses `/`), so the gate still sees them if the controller
@@ -568,6 +578,7 @@ jobs:
             'flowtree/runtime/agent/entrypoint.sh' \
             'flowtree/*/DockerNode.java' \
             'flowtree/*/DockerCliContainerLauncher.java' \
+            'flowtree/*/PodmanCliContainerLauncher.java' \
             'tools/ci/validate_agent_volume_isolation.py' \
             'tools/ci/test_validate_agent_volume_isolation.py' \
             '.github/workflows/analysis.yaml' | filter_ignored)
@@ -1966,9 +1977,8 @@ jobs:
   # workstream ID to submit other jobs against and to address memory to for
   # the whole run. It also keeps registration from racing a submission:
   # `auto-review` and `auto-resolve-python` now submit from inside this
-  # pipeline, and `auto-resolve-python` can do so as soon as python-tests
-  # fails, a few minutes in. Waiting for `build` would have put
-  # registration in the same window.
+  # pipeline, as soon as the gates report. Waiting for `build` would have
+  # put registration in the same window.
   #
   # Nothing here depends on `build`: the job runs one script against the
   # controller, and whether the branch compiles says nothing about whether
@@ -2290,45 +2300,6 @@ jobs:
             cat "${RUNNER_TEMP}/comment-output.txt" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "(no output captured)" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
-
-  # ─── Vendor-Promotion Log ──────────────────────────────────────────
-  # The log is a directory with one file per entry, so concurrent branches
-  # never edit the same file. This validates every entry and refuses a
-  # recreated single-file log. An entry is a Markdown file under docs/, which
-  # never sets code_changed, so this job depends only on `changes` and is NOT
-  # gated on code_changed: a branch that only adds an entry is still checked.
-  # A head without the script is judged by its merge base with origin/master:
-  # absent there means the branch predates it (skipped with a notice), present
-  # there means the branch removed or renamed it (fails). An unreadable base fails.
-  vendor-promotion-log:
-    needs: changes
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-
-      - name: Check vendor-promotion log entries
-        run: |
-          if [ ! -f scripts/vendor-promotion-log.py ]; then
-            if ! git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master; then
-              echo "::error::could not fetch origin/master, so whether this head removed scripts/vendor-promotion-log.py cannot be decided"
-              exit 1
-            fi
-            if ! BASE=$(git merge-base origin/master HEAD); then
-              echo "::error::this head has no merge base with origin/master, so whether it removed scripts/vendor-promotion-log.py cannot be decided"
-              exit 1
-            fi
-            if git cat-file -e "${BASE}:scripts/vendor-promotion-log.py" 2>/dev/null; then
-              echo "::error::scripts/vendor-promotion-log.py exists at this head's merge base with origin/master but is missing here — the validator was removed or renamed and cannot be disabled this way"
-              exit 1
-            fi
-            echo "::notice::scripts/vendor-promotion-log.py is not at this head's merge base with origin/master; the branch predates it, skipping"
-            exit 0
-          fi
-          python3 scripts/vendor-promotion-log.py check
 
   # ─── Private Reference Check ───────────────────────────────────────
   # A public repository's pull request is public text: its title, description
@@ -5003,9 +4974,9 @@ jobs:
   # two agents working the same branch at once make conflicting edits, and at
   # least one of them fails.
   #
-  #   auto-resolve-python  python-tests or python-evals failed. Submits at
-  #                        once, from inside this run, without waiting for
-  #                        anything else.
+  #   auto-resolve-python  python-tests or python-evals failed. Submits as
+  #                        soon as the gates report, from inside this run,
+  #                        naming every other gate that failed.
   #   auto-review          Every other case: a build failure, code policy
   #                        violations, other quality gate failures, a docs-only
   #                        review, or — when every gate passed — the general
@@ -5067,7 +5038,10 @@ jobs:
   # shows as a spurious "had a problem deploying" red X.
 
   auto-resolve-python:
-    needs: [changes, python-tests, python-evals]
+    # The validation gates are needed too: a python failure skips auto-review,
+    # so this job is the run's only submission and its prompt names every other
+    # gate that failed on the commit (see "Collect the other failed checks").
+    needs: [changes, python-tests, python-evals, build, code-policy-check, test-timeout-check, duplicate-code-check, test-integrity-check, deception-audit, agent-commit-validation, checkstyle]
     if: >-
       !cancelled() &&
       github.ref != 'refs/heads/master' &&
@@ -5100,12 +5074,54 @@ jobs:
           name: python-evals-output
           path: python-evals-output
 
+      # Runs whatever the build and code policy concluded: several gates wait for
+      # neither, and a gate that never ran has empty outputs and is not listed.
+      # A head that predates the script records no findings.
+      - name: Check quality gates
+        if: needs.changes.outputs.code_changed == 'true'
+        env:
+          TIMEOUT_PASSED: ${{ needs.test-timeout-check.outputs.passed }}
+          DUPLICATE_PASSED: ${{ needs.duplicate-code-check.outputs.passed }}
+          TEST_INTEGRITY_PASSED: ${{ needs.test-integrity-check.outputs.passed }}
+          TEST_INTEGRITY_REASON: ${{ needs.test-integrity-check.outputs.failure_reason }}
+          AGENT_COMMIT_BLOCKED: ${{ needs.agent-commit-validation.outputs.blocked }}
+          AGENT_BLOCK_REASON: ${{ needs.agent-commit-validation.outputs.block_reason }}
+          DECEPTION_AUDIT_ERROR: ${{ needs.deception-audit.outputs.audit_error }}
+          DECEPTION_AUDIT_FINDINGS: ${{ needs.deception-audit.outputs.has_findings }}
+          DECEPTION_FINDING_COUNT: ${{ needs.deception-audit.outputs.finding_count }}
+          CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
+          TEMPORARY_IDENTIFIERS_PASSED: ${{ needs.checkstyle.outputs.identifiers_passed }}
+          INLINE_COMMENTS_PASSED: ${{ needs.checkstyle.outputs.inline_comments_passed }}
+          BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
+        run: |
+          if [ -f ./tools/ci/agent-protection/check-quality-gates.sh ]; then
+            ./tools/ci/agent-protection/check-quality-gates.sh "${{ runner.temp }}/quality-gate-failures.txt"
+          fi
+
+      - name: Collect the other failed checks
+        env:
+          CODE_CHANGED: ${{ needs.changes.outputs.code_changed }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          CODE_POLICY_PASSED: ${{ needs.code-policy-check.outputs.passed }}
+        run: |
+          OTHER="${{ runner.temp }}/other-failed-checks.txt"
+          : > "$OTHER"
+          if [ "$CODE_CHANGED" = "true" ] && [ "$BUILD_RESULT" = "failure" ]; then
+            echo "- build: the Maven build of this commit failed; run \`mvn clean install -DskipTests\` and fix the compile error." >> "$OTHER"
+          elif [ "$CODE_POLICY_PASSED" = "false" ]; then
+            echo "- code-policy-check: CodePolicyEnforcementTest reported code policy violations; run it with the ar-build-validator \`code_policy\` check, fix the production code it names, and never weaken the detector." >> "$OTHER"
+          fi
+          if [ -s "${{ runner.temp }}/quality-gate-failures.txt" ]; then
+            cat "${{ runner.temp }}/quality-gate-failures.txt" >> "$OTHER"
+          fi
+
       - name: Build prompt (python test failures)
         id: prompt
         env:
           BRANCH: ${{ needs.changes.outputs.branch }}
           BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
           COMMIT_SHA: ${{ needs.changes.outputs.head_sha }}
+          OTHER_CHECKS_FILE: ${{ runner.temp }}/other-failed-checks.txt
         run: |
           # The workflow comes from the merge with the base, the checkout from
           # the PR head, which may predate this builder.
@@ -5225,11 +5241,11 @@ jobs:
           # that) — a QA, planning or implementation job is the work reviewed.
           REMEDIATION_PASS: "true"
           # Marked with the remediation-cap status when the controller refuses
-          # this pass for the per-PR cap, so the pull request's label shows it,
-          # and with the dependent-repo status when the controller skips it
-          # because another repository's workstream owns the branch (the label
-          # then reads ci: companion — see "Pull request pairs" in
-          # tools/ci/README.md).
+          # this pass for the per-PR cap, so the pull request's label shows it.
+          # On a companion branch (another repository's workstream owns it) the
+          # controller dispatches the fix on that owning workstream, or skips it
+          # while work is in flight there — see "Pull request pairs" in
+          # tools/ci/README.md.
           CAP_STATUS_SHA: ${{ needs.changes.outputs.head_sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Given to the workstream when this submission has to create it (a
@@ -5338,8 +5354,8 @@ jobs:
 
       # An ignored-only push settles the review loop instead of starting another
       # round. When the diff since the previous validate run's head touches only
-      # directories marked .ftignore (a recorded vendor-promotion log entry, for
-      # one) there is nothing new to review: all reviewable changes were in an
+      # directories marked .ftignore (generated or bookkeeping trees) there is
+      # nothing new to review: all reviewable changes were in an
       # earlier delta a previous run already saw. The job that made the commit
       # starts the settled CI from the controller
       # (JobCompletionEvent.isSettledWithoutReview), so this run stages no review
@@ -5862,7 +5878,7 @@ jobs:
   auto-review-submit:
     # The gates auto-review does not wait for are needed here only so that a
     # failure of theirs stops SETTLE_WITHOUT_REVIEW; the submission runs anyway.
-    needs: [changes, auto-review, checkstyle-integrity-check, vendor-promotion-log, agent-volume-isolation, docker-build]
+    needs: [changes, auto-review, checkstyle-integrity-check, agent-volume-isolation, docker-build]
     # `!cancelled()` is required, not cosmetic: without a status function the
     # implicit success() covers every job upstream, not just `needs`, and
     # auto-review runs precisely when an upstream job was skipped or failed
@@ -6798,7 +6814,6 @@ jobs:
       - test-timeout-check
       - duplicate-code-check
       - checkstyle
-      - vendor-promotion-log
       - private-reference-check
       - python-tests
       - python-evals
@@ -6837,7 +6852,6 @@ jobs:
           DUPLICATE_CODE_RESULT: ${{ needs.duplicate-code-check.result }}
           CHECKSTYLE_RESULT: ${{ needs.checkstyle.result }}
           CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
-          VENDOR_PROMOTION_LOG_RESULT: ${{ needs.vendor-promotion-log.result }}
           PRIVATE_REFERENCE_RESULT: ${{ needs.private-reference-check.result }}
           PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
           PYTHON_EVALS_RESULT: ${{ needs.python-evals.result }}
@@ -6883,7 +6897,6 @@ jobs:
           check_job "agent-commit-validation" "$AGENT_COMMIT_RESULT"
           check_job "test-timeout-check"      "$TEST_TIMEOUT_RESULT"
           check_job "duplicate-code-check"    "$DUPLICATE_CODE_RESULT"
-          check_job "vendor-promotion-log"    "$VENDOR_PROMOTION_LOG_RESULT"
           check_job "private-reference-check" "$PRIVATE_REFERENCE_RESULT"
           check_job "python-tests"            "$PYTHON_TESTS_RESULT"
           check_job "python-evals"            "$PYTHON_EVALS_RESULT"
@@ -6929,7 +6942,6 @@ jobs:
           echo "| test-timeout-check | ${{ needs.test-timeout-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| duplicate-code-check | ${{ needs.duplicate-code-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| checkstyle | ${{ needs.checkstyle.result }} (passed=${{ needs.checkstyle.outputs.passed }}) |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| vendor-promotion-log | ${{ needs.vendor-promotion-log.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| private-reference-check | ${{ needs.private-reference-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-tests | ${{ needs.python-tests.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-evals | ${{ needs.python-evals.result }} |" >> "$GITHUB_STEP_SUMMARY"

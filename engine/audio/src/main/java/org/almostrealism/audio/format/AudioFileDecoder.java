@@ -40,10 +40,12 @@ import java.io.IOException;
  *       same header {@link #readHeader(File)} would.</li>
  * </ul>
  *
- * <p>Any failure — a file that is not of this format, a truncated file, an
+ * <p>Any failure to read the file — a file that is not of this format, a truncated file, an
  * unsupported encoding inside a supported container — is reported as an
  * {@link IOException}, never as an unchecked exception, so callers can treat
- * the file as unreadable.</p>
+ * the file as unreadable. A failure to stage the decoded samples, such as running
+ * out of device memory, is not a fault of the file: it is thrown as a
+ * {@link org.almostrealism.hardware.HardwareException}.</p>
  *
  * @see AudioFileType
  */

@@ -25,6 +25,7 @@ import io.almostrealism.scope.ScopeSettings;
 
 import java.util.List;
 import java.util.OptionalDouble;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 
 /**
@@ -47,6 +48,16 @@ public class Exponent extends Expression<Double> {
 		super(Double.class, base, exponent);
 	}
 
+	/**
+	 * Constructs an exponent expression that carries operands beyond its base and exponent,
+	 * such as the decomposition of the exponent that {@link PowerOfTwo} renders.
+	 *
+	 * @param children the base, the exponent and then any further operands, in that order
+	 */
+	protected Exponent(Expression<?>... children) {
+		super(Double.class, children);
+	}
+
 	/** {@inheritDoc} Returns 20, reflecting the cost of the {@code pow()} library call. */
 	@Override
 	public int getComputeCost() { return 20; }
@@ -61,12 +72,18 @@ public class Exponent extends Expression<Double> {
 	@Override
 	public String getWrappedExpression(LanguageOperations lang) { return getExpression(lang); }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The power of the bounds is rounded up, since a negative bound of the exponent gives a
+	 * fraction: {@code 2^x} for {@code x} at most {@code -1} is at most {@code 0.5}, not zero.</p>
+	 */
 	@Override
 	protected OptionalLong computeUpperBound(KernelStructureContext context) {
 		OptionalLong l = getChildren().get(0).upperBound(context);
 		OptionalLong r = getChildren().get(1).upperBound(context);
 		if (l.isPresent() && r.isPresent()) {
-			return OptionalLong.of((long) Math.pow(l.getAsLong(), r.getAsLong()));
+			return OptionalLong.of((long) Math.ceil(Math.pow(l.getAsLong(), r.getAsLong())));
 		}
 
 		return OptionalLong.empty();
@@ -133,6 +150,11 @@ public class Exponent extends Expression<Double> {
 	 * <p>The {@code pow(x, -1.0) -> 1.0 / x} case is always applied since
 	 * it does not duplicate the base expression.</p>
 	 *
+	 * <p>A constant base that is a power of two, {@code 2^m} for an integer {@code m} (such as
+	 * {@code 2}, {@code 4} or {@code 0.5}), with a variable exponent {@code x} becomes the
+	 * {@link PowerOfTwo} {@code 2^(m x)}, which every language renders exactly when {@code m x} is
+	 * an integer; a {@code pow()} library call, in its fast-math form, need not be.</p>
+	 *
 	 * @param base     the base expression
 	 * @param exponent the exponent expression
 	 * @return an optimized expression equivalent to {@code pow(base, exponent)}
@@ -174,6 +196,13 @@ public class Exponent extends Expression<Double> {
 				return new DoubleConstant(0.0);
 			} else if (baseValue.getAsDouble() == 1.0) {
 				return new DoubleConstant(1.0);
+			}
+
+			OptionalInt power = base.powerOfTwoExponent();
+			if (power.isPresent()) {
+				int m = power.getAsInt();
+				return PowerOfTwo.of(m == 1 ? exponent :
+						(Expression<Double>) Product.of(new DoubleConstant((double) m), exponent));
 			}
 		}
 

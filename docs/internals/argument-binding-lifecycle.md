@@ -27,7 +27,9 @@ There is no separate "prepare arguments" pass any more. Preparation happens insi
 
 `ProcessDetailsFactory.prepare` builds an immutable `PreparedArguments` snapshot entirely
 in local variables and assigns it only once it is complete. `construct(PreparedArguments,
-Semaphore)` works only on locals.
+Semaphore)` works only on locals. The snapshot owns the values of the constant arguments, which
+were evaluated for it without a destination; `PreparedArguments.destroy()` releases them, and never
+the output or the arguments the caller supplied.
 
 This matters because preparation can throw. One example is a kernel compile failure when
 an aggregate kernel exceeds a device's buffer-argument limit: Metal's buffer table has 31

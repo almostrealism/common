@@ -33,6 +33,7 @@ import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.kernel.KernelStructureContext;
+import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Countable;
@@ -505,6 +506,14 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * is read with {@link Provider#valueOf(Supplier, Class)} without evaluating anything; a provider
 	 * whose value is not a {@link MemoryBank} is compiled with the assignment.</p>
 	 *
+	 * <p>A constant assigned into a destination whose memory is {@link JVMMemory} is written with
+	 * {@link JVMMemory#fill(MemoryData, int, double)}. This is a host write, and it is intended:
+	 * the destination is JVM heap memory, so the data is on the host by definition and there is
+	 * no copy between the host and an accelerator to avoid. Compiling the assignment instead adds
+	 * kernel compilation and, on every run, staging of the heap destination through native
+	 * memory; {@code AssignmentHeapDestinationTimingTest} measures the difference. Every other
+	 * destination is written by a kernel or a device copy.</p>
+	 *
 	 * @return a runnable that writes the destination directly, or null to compile the assignment
 	 */
 	private Runnable getDirect() {
@@ -548,7 +557,7 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 
 		OptionalDouble s = Algebraic.getConstant(in);
 
-		// A constant written into regular JVMMemory is a direct fill
+		// A constant written into regular JVMMemory is a direct fill: the destination is host memory
 		if (s.isPresent()) {
 			MemoryData d = ((Provider<MemoryData>) out.get()).get();
 
@@ -560,7 +569,7 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 
 		// Provider-to-provider assignment is a plain memory copy; see Runner
 		if (ev instanceof Provider<?>) {
-			return new Runner(Hardware.getLocalHardware().getComputer().getContext(this),
+			return new Runner(getMetadata(), Hardware.getLocalHardware().getComputer().getContext(this),
 					(Supplier) out, (Supplier) in);
 		}
 
@@ -757,8 +766,14 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * run time and their offsets are read then, so no compiled kernel — and therefore no signature-keyed
 	 * instruction reuse — is involved, and a copy into one region is never confused with a copy into
 	 * another.</p>
+	 *
+	 * <p>The runner reports the {@link OperationMetadata} of the {@link Assignment} it was created
+	 * from, so a profile attributes each run to that assignment rather than to an anonymous entry
+	 * created afresh for every call.</p>
 	 */
-	public static class Runner implements Runnable, Submittable {
+	public static class Runner implements Runnable, Submittable, OperationInfo {
+		/** Metadata of the {@link Assignment} this runner performs. */
+		private final OperationMetadata metadata;
 		/**
 		 * Fallback context for the copy: the {@link io.almostrealism.code.Computer}'s
 		 * selection for the {@link Assignment} this runner was created from, matching what
@@ -775,17 +790,25 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 		/**
 		 * Creates a runner over the given context and the destination/source producers.
 		 *
+		 * @param metadata    metadata of the assignment this runner performs
 		 * @param context     the context whose {@code copy} performs the assignment
 		 * @param destination producer of the destination memory
 		 * @param source      producer of the source memory
 		 */
-		protected Runner(ComputeContext<MemoryData> context,
+		protected Runner(OperationMetadata metadata, ComputeContext<MemoryData> context,
 						 Supplier<Evaluable<? extends MemoryData>> destination,
 						 Supplier<Evaluable<? extends MemoryData>> source) {
+			this.metadata = metadata;
 			this.context = context;
 			this.destination = destination;
 			this.source = source;
 		}
+
+		@Override
+		public OperationMetadata getMetadata() { return metadata; }
+
+		@Override
+		public String describe() { return getMetadata().getShortDescription(); }
 
 		@Override
 		public void run() {

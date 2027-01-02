@@ -38,12 +38,16 @@ import java.util.Map;
  * <p>The PDSL model describes everything from the token's embedding to the vocabulary logits. It
  * reads its weights from the checkpoint by their published names, its sizes from the
  * configuration's {@link TransformerConfig#toPdslSettings() settings}, and the index of the current
- * token from {@link #getPosition()}. A subclass is one family of published models: it names the
- * {@link #modelName() PDSL model} that computes its configuration, and adds what else the family
- * has, such as a tokenizer.</p>
+ * token from {@link #getPosition()}. It also reads the key and value caches of every layer,
+ * {@code key_caches} and {@code value_caches}, which the decoder allocates in the configuration's
+ * {@link TransformerConfig#keyValueCacheShape() layout}. A subclass is one
+ * family of published models: it names the {@link #modelName() PDSL model} that computes its
+ * configuration, and adds what else the family has, such as a tokenizer.</p>
  *
  * <p>The weights are not owned: they must outlive the decoder. {@link #destroy()} releases the
- * autoregressive driver, the compiled model and the position.</p>
+ * autoregressive driver, the compiled model, the model it was compiled from (whose layers hold the
+ * buffers the build allocated and borrow the weights), and the key and value caches and position
+ * they read.</p>
  *
  * @param <C> the type of the decoder's configuration
  * @param <W> the type of the checkpoint the decoder reads its weights from
@@ -65,11 +69,28 @@ public abstract class CheckpointDecoder<C extends TransformerConfig, W extends W
 	/** The index of the current token in the sequence. */
 	private PackedCollection position;
 
+	/** The key caches of every layer, in the configuration's {@link TransformerConfig#keyValueCacheShape() layout}. */
+	private PackedCollection keyCaches;
+
+	/** The value caches of every layer, laid out as {@link #keyCaches} are. */
+	private PackedCollection valueCaches;
+
+	/**
+	 * The PDSL model {@link #compiledModel} was compiled from. Its layers hold the buffers the
+	 * build allocated and borrow the weights.
+	 */
+	private Model transformer;
+
 	/** The compiled decoder. */
 	private CompiledModel compiledModel;
 
 	/**
 	 * Builds and compiles the decoder.
+	 *
+	 * <p>If building or compiling fails, including in a subclass's extension of {@link #model},
+	 * what the build created is released before the failure is rethrown, because a constructor
+	 * that fails leaves no instance for a caller to destroy; a failure to release it is attached
+	 * to the failure as suppressed. The weights are not released.</p>
 	 *
 	 * @param config       the decoder's sizes
 	 * @param weights      the checkpoint, which must outlive the decoder
@@ -80,7 +101,13 @@ public abstract class CheckpointDecoder<C extends TransformerConfig, W extends W
 								ComputeRequirement... requirements) {
 		this.config = config;
 		this.weights = weights;
-		this.model = model(profile, requirements);
+
+		try {
+			this.model = model(profile, requirements);
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, this::release);
+			throw e;
+		}
 	}
 
 	/**
@@ -93,13 +120,11 @@ public abstract class CheckpointDecoder<C extends TransformerConfig, W extends W
 	protected abstract String modelName();
 
 	/**
-	 * Builds the PDSL model over the weights, the configuration and a new position, compiles it, and
-	 * drives it with each token's {@link #embedding(int) embedding} as its input. The setup of the
-	 * weights is part of the model's, so weights computed on the device are filled here.
-	 *
-	 * <p>If building or compiling fails, the position and compiled model are released before the
-	 * failure is rethrown, because a constructor that fails leaves no instance for a caller to
-	 * destroy; a failure to release them is attached to it as suppressed.</p>
+	 * Builds the PDSL model over the weights, the configuration, new key and value caches and a new
+	 * position, compiles it, and drives it with each token's {@link #embedding(int) embedding} as
+	 * its input. The setup of the weights is part of the model's, so weights computed on the device
+	 * are filled here. What is created here belongs to this instance; if this fails, the
+	 * constructor releases it.
 	 *
 	 * @param profile      the profile to record the compiled operations in; may be null
 	 * @param requirements the compute requirements of the compiled model
@@ -109,24 +134,19 @@ public abstract class CheckpointDecoder<C extends TransformerConfig, W extends W
 		String name = modelName();
 		this.position = new PackedCollection(1);
 
-		try {
-			Map<String, Object> args = new HashMap<>();
-			args.put("settings", config.toPdslSettings());
-			args.put("position", p(position));
+		Map<String, Object> args = new HashMap<>();
+		args.put("settings", config.toPdslSettings());
+		args.put("position", p(position));
+		this.keyCaches = keyValueCache(config.keyValueCacheShape());
+		this.valueCaches = keyValueCache(config.keyValueCacheShape());
+		args.put("key_caches", keyCaches);
+		args.put("value_caches", valueCaches);
 
-			PdslLoader loader = new PdslLoader();
-			Model transformer = loader.buildModel(loader.parseResource("/pdsl/" + name + ".pdsl"),
-					name, shape(1, config.dim), weights, args, requirements);
-			this.compiledModel = transformer.compile(false, profile);
-			return AutoregressiveModel.of(compiledModel, position, this::embedding);
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e,
-					() -> Destroyable.destroy(compiledModel),
-					() -> Destroyable.destroy(position));
-			compiledModel = null;
-			position = null;
-			throw e;
-		}
+		PdslLoader loader = new PdslLoader();
+		this.transformer = loader.buildModel(loader.parseResource("/pdsl/" + name + ".pdsl"),
+				name, shape(1, config.dim), weights, args, requirements);
+		this.compiledModel = transformer.compile(false, profile);
+		return AutoregressiveModel.of(compiledModel, position, this::embedding);
 	}
 
 	/**
@@ -166,15 +186,35 @@ public abstract class CheckpointDecoder<C extends TransformerConfig, W extends W
 	public void setTemperature(double temperature) { model.setTemperature(temperature); }
 
 	/**
-	 * Releases the autoregressive driver, together with the compiled decoder and position it was
-	 * built with; every release is attempted even when an earlier one fails. The weights are not
-	 * released. This instance cannot generate afterwards; a repeated call is harmless.
+	 * Releases the autoregressive driver, together with the compiled decoder, the model it was
+	 * compiled from and the key and value caches and position it was built with, and then the
+	 * {@link io.almostrealism.lifecycle.Owned owned} fields of a subclass; every release is
+	 * attempted even when an earlier one fails. The weights are not released. This instance cannot
+	 * generate afterwards; a repeated call is harmless.
 	 */
 	@Override
 	public void destroy() {
+		Try.runAll(List.<Runnable>of(this::release, Destroyable.super::destroy));
+	}
+
+	/**
+	 * Releases the autoregressive driver, the compiled decoder, the model it was compiled from, and
+	 * the key and value caches and position, each of which may not have been created yet; every
+	 * release is attempted even when an earlier one fails, and a repeated call is harmless.
+	 */
+	private void release() {
+		Model source = transformer;
+		PackedCollection keys = keyCaches;
+		PackedCollection values = valueCaches;
+		transformer = null;
+		keyCaches = null;
+		valueCaches = null;
 		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(model),
 				() -> Destroyable.destroy(compiledModel),
+				() -> Destroyable.destroy(source),
+				() -> Destroyable.destroy(keys),
+				() -> Destroyable.destroy(values),
 				() -> Destroyable.destroy(position)));
 	}
 }

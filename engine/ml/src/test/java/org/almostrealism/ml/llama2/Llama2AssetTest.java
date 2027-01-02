@@ -195,6 +195,8 @@ public class Llama2AssetTest extends TestSuiteBase implements AttentionFeatures 
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", settings);
 		args.put("position", p(w.position));
+		args.put("key_caches", w.keyCaches);
+		args.put("value_caches", w.valueCaches);
 
 		PdslLoader loader = new PdslLoader();
 		return loader.buildModel(loader.parseResource(ASSET), "llama2", shape(1, DIM),
@@ -276,6 +278,10 @@ public class Llama2AssetTest extends TestSuiteBase implements AttentionFeatures 
 		private final PackedCollection freqCis;
 		/** Classifier / vocabulary projection {@code [VOCAB, DIM]}. */
 		private final PackedCollection wcls;
+		/** The asset model's per-layer key caches {@code [LAYERS, SEQ_LEN, DIM]}, zero-filled. */
+		private final PackedCollection keyCaches = new PackedCollection(shape(LAYERS, SEQ_LEN, DIM));
+		/** The asset model's per-layer value caches {@code [LAYERS, SEQ_LEN, DIM]}, zero-filled. */
+		private final PackedCollection valueCaches = new PackedCollection(shape(LAYERS, SEQ_LEN, DIM));
 
 		/**
 		 * Draws the tensors of the synthetic checkpoint.
@@ -296,6 +302,8 @@ public class Llama2AssetTest extends TestSuiteBase implements AttentionFeatures 
 			this.rmsFinal = draw(0.6, 1.4, DIM);
 			this.freqCis = RotationFeatures.computeRopeFreqs(THETA, HEAD_SIZE, SEQ_LEN).evaluate();
 			this.wcls = draw(-0.4, 0.4, VOCAB, DIM);
+			keyCaches.clear();
+			valueCaches.clear();
 		}
 
 		/**

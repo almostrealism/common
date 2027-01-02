@@ -131,15 +131,15 @@ public class FtignoreMatcherTest extends TestSuiteBase {
     public void allIgnoredRequiresEveryPathIgnoredAndNonEmpty() throws Exception {
         Path root = Files.createTempDirectory("ftignore-all");
         try {
-            File marked = new File(root.toFile(), "docs/internals/vendor-promotion-log");
+            File marked = new File(root.toFile(), "docs/internals/generated-inventory");
             Assert.assertTrue(marked.mkdirs());
             Files.writeString(new File(marked, FtignoreMatcher.MARKER_FILE_NAME).toPath(), "");
 
             List<String> allIgnored = Arrays.asList(
-                    "docs/internals/vendor-promotion-log/a.md",
-                    "docs/internals/vendor-promotion-log/sub/b.md");
+                    "docs/internals/generated-inventory/a.md",
+                    "docs/internals/generated-inventory/sub/b.md");
             List<String> mixed = Arrays.asList(
-                    "docs/internals/vendor-promotion-log/a.md",
+                    "docs/internals/generated-inventory/a.md",
                     "engine/ml/src/main/java/Foo.java");
 
             Assert.assertTrue(FtignoreMatcher.allIgnored(root.toFile(), allIgnored));

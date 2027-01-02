@@ -184,7 +184,9 @@ public final class PatternElementPersistence {
 	}
 
 	/**
-	 * Encodes an ordered list of pattern elements.
+	 * Encodes an ordered list of pattern elements. The elements do not say how long the
+	 * pattern is, so {@link Audio.PatternData#getMeasures()} is left unset; a caller that
+	 * knows the length sets it on the message.
 	 *
 	 * @param elements the elements of the pattern
 	 * @return the encoded pattern

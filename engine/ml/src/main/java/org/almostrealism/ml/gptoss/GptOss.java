@@ -28,7 +28,9 @@ import org.almostrealism.ml.CheckpointDecoder;
  * the device, is part of the model's setup, so compiling the decoder decodes them. The compiled
  * model reads one token's embedding, {@code [1, dim]}, at the position held by
  * {@link #getPosition()}, and produces that position's scores over the vocabulary,
- * {@code [1, vocab]}.</p>
+ * {@code [1, vocab]}. The key and value caches of its layers, whose sliding-window and
+ * full-attention layers hold different numbers of rows, are laid out as
+ * {@link GptOssConfig#keyValueCacheShape()} says.</p>
  *
  * <p>The checkpoint is not owned: it must outlive the decoder.</p>
  *

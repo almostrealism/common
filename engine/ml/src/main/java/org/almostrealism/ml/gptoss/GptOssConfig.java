@@ -253,6 +253,23 @@ public class GptOssConfig extends TransformerConfig {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A gpt-oss layer's caches hold its own number of rows: {@link #getSlidingRows()} for a
+	 * sliding-window layer and {@link #seqLen} for a full-attention layer. The caches of every layer
+	 * are stacked one after another in layer order, so each pair of layers, a sliding layer and
+	 * then a full one, takes {@code slidingRows + seqLen} rows, and {@code gpt_oss.pdsl} gives each
+	 * layer its {@code range(...)} of them. The width is that of the projected keys,
+	 * {@code headCount * headSize}.</p>
+	 *
+	 * @return {@code [layerCount / 2 * (slidingRows + seqLen), headCount * headSize]}
+	 */
+	@Override
+	public TraversalPolicy keyValueCacheShape() {
+		return new TraversalPolicy(layerCount / 2 * (getSlidingRows() + seqLen), headCount * headSize);
+	}
+
+	/**
 	 * Returns the {@link TransformerConfig#toPdslSettings() transformer entries} together with
 	 * {@code sliding_rows}, {@code experts}, {@code experts_per_token},
 	 * {@code swiglu_alpha}, {@code swiglu_limit}, {@code epsilon} and the rotary settings

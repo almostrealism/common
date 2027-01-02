@@ -19,6 +19,7 @@ package org.almostrealism.audio.format.test;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.format.AudioFileHeader;
 import org.almostrealism.audio.format.AudioFileType;
+import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -59,6 +60,51 @@ import static org.almostrealism.audio.format.test.AudioFormatFixtures.peak;
  * exactly the samples of a WAV of the same master.
  */
 public class AudioFileDecodeTest extends TestSuiteBase {
+
+	/**
+	 * An {@code .mp3} file that holds MPEG-1 layer I or II reads at its native rate,
+	 * with 384 or 1152 samples for each frame. The layer I frames hold a steady value
+	 * in the lowest subband, which is audible; the layer II frames allocate no bits to
+	 * any subband, which is silence.
+	 *
+	 * @throws IOException if a file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void lowerLayersDecode() throws IOException {
+		Path dir = Files.createTempDirectory("mpeg-layers");
+		int frames = 6;
+		BitWriter layer1 = new BitWriter();
+		BitWriter layer2 = new BitWriter();
+
+		for (int i = 0; i < frames; i++) {
+			// 48 kHz mono without a CRC: 128 kbit/s in layer I, 64 kbit/s in layer II
+			layer1.write(0xFFFF44C0L, 32);
+			layer1.write(3, 4);
+			layer1.write(new byte[15]);
+			layer1.write(0, 4);
+			layer1.write(6, 6);
+			for (int slot = 0; slot < 12; slot++) layer1.write(12, 4);
+			while (layer1.length() < (i + 1) * 128 * 8) layer1.write(0, 1);
+
+			layer2.write(0xFFFD44C0L, 32);
+			layer2.write(new byte[192 - 4]);
+		}
+
+		File first = AudioFormatFixtures.write(dir, "layer1.mp3", layer1.toByteArray());
+		File second = AudioFormatFixtures.write(dir, "layer2.mp3", layer2.toByteArray());
+
+		for (File f : List.of(first, second)) {
+			WaveData data = WaveData.load(f);
+			Assert.assertEquals(f.getName(), 48000, data.getSampleRate());
+			Assert.assertEquals(f.getName(), 1, data.getChannelCount());
+			Assert.assertEquals(f.getName(), frames * (f == first ? 384 : 1152), data.getFrameCount());
+			Assert.assertEquals(f.getName(), data.getFrameCount(),
+					AudioFileType.MP3.validateAs(f).getFrameCount());
+		}
+
+		Assert.assertTrue(peak(channel(WaveData.load(first), 0)) > 0.05);
+		Assert.assertEquals(0.0, peak(channel(WaveData.load(second), 0)), 0.0);
+	}
 
 	/**
 	 * Every fixture decodes at its native rate and channel count (48 kHz mono
@@ -155,7 +201,7 @@ public class AudioFileDecodeTest extends TestSuiteBase {
 	public void manifestMatchesHeaders() throws IOException {
 		List<String> rows = Files.readAllLines(file("manifest.csv").toPath());
 		Assert.assertEquals("file,format,rate,channels,frames,license,provenance", rows.get(0));
-		Assert.assertEquals(8, rows.size() - 1);
+		Assert.assertEquals(14, rows.size() - 1);
 
 		for (String row : rows.subList(1, rows.size())) {
 			String[] columns = row.split(",", 7);
@@ -232,6 +278,42 @@ public class AudioFileDecodeTest extends TestSuiteBase {
 
 		File unknown = AudioFormatFixtures.copy(STEREO_WAV, dir, "tone.ogg");
 		assertFails("tone.ogg", IOException.class, () -> WaveData.load(unknown));
+	}
+
+	/**
+	 * A hardware failure while a file is decoded, such as reaching the memory limit,
+	 * is not the file's fault: it reaches the caller as it is, while any other
+	 * unchecked failure inside a decoder is reported as a malformed file.
+	 *
+	 * @throws IOException if the fixture cannot be copied
+	 */
+	@Test(timeout = 60000)
+	public void hardwareFailureIsNotAMalformedFile() throws IOException {
+		Path dir = Files.createTempDirectory("hardware-failure");
+		String path = AudioFormatFixtures.copy(STEREO_WAV, dir, "tone.wav").getPath();
+
+		HardwareException full = new HardwareException("Memory max reached");
+		Assert.assertSame(full, Assert.assertThrows(HardwareException.class,
+				() -> AudioFileType.decode(failingFile(path, full))));
+
+		IllegalStateException damaged = new IllegalStateException("out of range");
+		Assert.assertSame(damaged, Assert.assertThrows(IOException.class,
+				() -> AudioFileType.decode(failingFile(path, damaged))).getCause());
+	}
+
+	/**
+	 * Returns a file that can be opened, but fails partway through being decoded, when the
+	 * WAV decoder compares its length with the header's.
+	 *
+	 * @param path    the path of an existing WAV file
+	 * @param failure what decoding it fails with
+	 * @return the file
+	 */
+	private static File failingFile(String path, RuntimeException failure) {
+		return new File(path) {
+			@Override
+			public long length() { throw failure; }
+		};
 	}
 
 	/**
