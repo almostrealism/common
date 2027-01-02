@@ -128,15 +128,24 @@ public abstract class CollectionConstantComputation extends TraversableExpressio
 	public boolean isConstantLeaf() { return true; }
 
 	/**
-	 * A constant fill is inlined as its value at every element, which is never more expensive
-	 * than reading a materialized buffer, so a large instance is not isolated for its size.
-	 * This also keeps a large {@link CollectionZerosComputation}, which must never be isolated,
-	 * out of the size-based isolation rule.
+	 * Returns {@code false} although a uniform fill is always {@link #isConstant() constant}. The
+	 * two answers do not conflict: the value never changes, which is what {@link #isConstant()}
+	 * reports, but storing it in a buffer is never worthwhile, which is what this method reports
+	 * (see {@link org.almostrealism.collect.CollectionProducer#isMaterializableConstant()}).
+	 *
+	 * <p>Every element of a fill is the same literal, so a kernel that reads the fill contains
+	 * that literal. A buffer holding a copy of it for every element would use memory and be
+	 * slower to read.</p>
+	 *
+	 * <p>The effect is that a fill of any size stays inline in the kernel that reads it, and is
+	 * never isolated for its size. This also keeps a large {@link CollectionZerosComputation},
+	 * which must never be isolated, out of the size-based isolation rule. A fill is still treated
+	 * as a constant everywhere else.</p>
 	 *
 	 * @return Always {@code false}
 	 */
 	@Override
-	protected boolean isMaterializableConstant() { return false; }
+	public boolean isMaterializableConstant() { return false; }
 
 	/**
 	 * Creates the expression that represents this constant computation.

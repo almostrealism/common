@@ -106,8 +106,7 @@ public class GradientBufferReleaseTest extends TestSuiteBase implements LayerRou
 	 * Destroying a {@link BackPropagationCell} destroys the propagation it was constructed with,
 	 * which is what releases the buffers of a layer's backward pass, and leaves the propagation
 	 * usable until then: a push before the cell is destroyed reaches the propagation and does not
-	 * destroy it. Destroying the cell again destroys the propagation again, which an idempotent
-	 * propagation tolerates.
+	 * destroy it. Destroying the cell again does not destroy the propagation a second time.
 	 */
 	@Test(timeout = 30000)
 	public void cellDestroysItsPropagation() {
@@ -138,7 +137,7 @@ public class GradientBufferReleaseTest extends TestSuiteBase implements LayerRou
 		Assert.assertEquals("destroying the cell must destroy its propagation", 1, destroys.get());
 
 		cell.destroy();
-		Assert.assertEquals(2, destroys.get());
+		Assert.assertEquals("a second destroy must not reach the propagation", 1, destroys.get());
 	}
 
 	/**
@@ -182,10 +181,11 @@ public class GradientBufferReleaseTest extends TestSuiteBase implements LayerRou
 	/**
 	 * Building a model, compiling it for training, running a forward and a backward pass, and
 	 * destroying the compiled model and then the model, several times over, leaves no memory
-	 * allocated: the gradient buffers of every compile are released with the model. The test
-	 * releases the collections it created and the results it was handed (the output and the
-	 * gradient with respect to the input) itself. Every model and compiled model stays reachable,
-	 * so the collector cannot be what releases their memory.
+	 * allocated: the gradient buffers of every compile are released with the model, and the output
+	 * and the gradient with respect to the input with the compiled model that allocated them. The
+	 * test releases only the collections it created, including the weights, which the layers
+	 * borrow. Every model and compiled model stays reachable, so the collector cannot be what
+	 * releases their memory.
 	 */
 	@Test(timeout = 120000)
 	public void repeatedTrainingCompilesDoNotAccumulate() {
@@ -194,9 +194,13 @@ public class GradientBufferReleaseTest extends TestSuiteBase implements LayerRou
 
 		for (int i = 0; i < CYCLES; i++) {
 			Model model = new Model(shape(4), LEARNING_RATE);
-			model.add(dense(pack(0.12, -0.31, 0.25, 0.08, -0.17, 0.22, -0.05, 0.41, 0.33, -0.26, 0.14, -0.09)
-					.reshape(shape(3, 4)), pack(0.05, -0.1, 0.02)));
-			model.add(dense(pack(0.2, -0.1, 0.3, 0.4, 0.1, -0.2).reshape(shape(2, 3)), pack(0.01, -0.02)));
+			PackedCollection firstWeights =
+					pack(0.12, -0.31, 0.25, 0.08, -0.17, 0.22, -0.05, 0.41, 0.33, -0.26, 0.14, -0.09);
+			PackedCollection firstBiases = pack(0.05, -0.1, 0.02);
+			PackedCollection secondWeights = pack(0.2, -0.1, 0.3, 0.4, 0.1, -0.2);
+			PackedCollection secondBiases = pack(0.01, -0.02);
+			model.add(dense(firstWeights.reshape(shape(3, 4)), firstBiases));
+			model.add(dense(secondWeights.reshape(shape(2, 3)), secondBiases));
 
 			PackedCollection input = pack(1.0, -1.0, 0.5, 0.25);
 			PackedCollection gradient = pack(0.3, -0.7);
@@ -209,7 +213,8 @@ public class GradientBufferReleaseTest extends TestSuiteBase implements LayerRou
 
 			compiled.destroy();
 			model.destroy();
-			List.of(input, gradient, output, inputGradient).forEach(PackedCollection::destroy);
+			List.of(firstWeights, firstBiases, secondWeights, secondBiases, input, gradient)
+					.forEach(PackedCollection::destroy);
 
 			long held = settledAllocatedSince(baseline, 0, SETTLE_MILLIS);
 			log("cycle=" + i + " held=" + held);

@@ -30,6 +30,8 @@ import org.almostrealism.hardware.mem.MemoryReplacementManager;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
@@ -143,6 +145,74 @@ public class OwnedDestroyTest {
 		public void destroy() {
 			derivedCleanups++;
 			super.destroy();
+		}
+	}
+
+	/** A field type that {@link HidingLoader} refuses to load. */
+	public static class Absent implements Destroyable {
+	}
+
+	/** A resource that counts the times it is destroyed, visible to classes {@link HidingLoader} defines. */
+	public static class Tracked implements Destroyable {
+		/** The number of times this resource has been destroyed. */
+		public int destroyed;
+
+		@Override
+		public void destroy() { destroyed++; }
+	}
+
+	/** An owner of a {@link Tracked} resource, the superclass of {@link WithAbsentField}. */
+	public static class OwnerOfTracked implements Destroyable {
+		/** The owned resource. */
+		@Owned
+		public Tracked tracked;
+	}
+
+	/** A subclass that declares no owned field but a field whose type may be unloadable. */
+	public static class WithAbsentField extends OwnerOfTracked {
+		/** Not owned; its type is the one {@link HidingLoader} refuses. */
+		public Absent absent;
+	}
+
+	/** An owner whose only owned field has a type that may be unloadable. */
+	public static class WithAbsentOwnedField implements Destroyable {
+		/** Owned; its type is the one {@link HidingLoader} refuses. */
+		@Owned
+		public Absent absent;
+	}
+
+	/**
+	 * Defines {@link WithAbsentField} and {@link WithAbsentOwnedField} itself, from the class files
+	 * of the test classpath, and refuses to load {@link Absent}, so that the fields of the classes it
+	 * defines cannot be resolved, as when an optional dependency is missing at runtime. Every other
+	 * class comes from the test's own loader.
+	 */
+	private static final class HidingLoader extends ClassLoader {
+		/** Creates a loader whose parent is the test's own loader. */
+		HidingLoader() {
+			super(OwnedDestroyTest.class.getClassLoader());
+		}
+
+		@Override
+		protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+			if (name.equals(Absent.class.getName())) throw new ClassNotFoundException(name);
+			if (!name.equals(WithAbsentField.class.getName()) &&
+					!name.equals(WithAbsentOwnedField.class.getName())) {
+				return super.loadClass(name, resolve);
+			}
+
+			synchronized (getClassLoadingLock(name)) {
+				Class<?> loaded = findLoadedClass(name);
+				if (loaded != null) return loaded;
+
+				try (InputStream in = getParent().getResourceAsStream(name.replace('.', '/') + ".class")) {
+					if (in == null) throw new ClassNotFoundException(name);
+					byte[] bytes = in.readAllBytes();
+					return defineClass(name, bytes, 0, bytes.length);
+				} catch (IOException e) {
+					throw new ClassNotFoundException(name, e);
+				}
+			}
 		}
 	}
 
@@ -529,6 +599,40 @@ public class OwnedDestroyTest {
 		StringOwner owner = new StringOwner();
 		Assert.assertNull(owner.name);
 		assertRejected(owner, "must be Destroyable or Iterable");
+	}
+
+	/**
+	 * A class in an owner's hierarchy whose declared fields cannot be resolved, because the type of
+	 * one of them cannot be loaded, is skipped when its class file shows it declares no owned field:
+	 * the owned fields of its superclass are still released.
+	 */
+	@Test(timeout = 10000)
+	public void unloadableFieldTypeWithoutOwnedFieldsIsSkipped() throws ReflectiveOperationException {
+		Class<?> type = new HidingLoader().loadClass(WithAbsentField.class.getName());
+		Assert.assertThrows(LinkageError.class, type::getDeclaredFields);
+
+		OwnerOfTracked owner = (OwnerOfTracked) type.getDeclaredConstructor().newInstance();
+		Tracked tracked = new Tracked();
+		owner.tracked = tracked;
+		owner.destroy();
+
+		Assert.assertEquals(1, tracked.destroyed);
+		Assert.assertNull(owner.tracked);
+	}
+
+	/**
+	 * A class whose declared fields cannot be resolved, and whose class file shows it declares an
+	 * owned field, cannot have that field released, and destroying it reports this rather than
+	 * leaking the field.
+	 */
+	@Test(timeout = 10000)
+	public void unloadableFieldTypeWithOwnedFieldsIsRejected() throws ReflectiveOperationException {
+		Class<?> type = new HidingLoader().loadClass(WithAbsentOwnedField.class.getName());
+		Assert.assertThrows(LinkageError.class, type::getDeclaredFields);
+
+		Destroyable owner = (Destroyable) type.getDeclaredConstructor().newInstance();
+		IllegalStateException e = Assert.assertThrows(IllegalStateException.class, owner::destroy);
+		Assert.assertTrue(e.getMessage(), e.getMessage().contains("[absent]"));
 	}
 
 	/**

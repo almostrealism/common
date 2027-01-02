@@ -175,6 +175,19 @@ public class Qwen3MoeConfig extends Qwen3Config {
 		return settings;
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The attention of a mixture-of-experts layer projects its keys to {@code headCount}
+	 * heads of {@link #headSize}, which need not add up to {@link #dim}.</p>
+	 *
+	 * @return {@code [layerCount, seqLen, headCount * headSize]}
+	 */
+	@Override
+	public TraversalPolicy keyValueCacheShape() {
+		return new TraversalPolicy(layerCount, seqLen, headCount * headSize);
+	}
+
 	@Override
 	public String toString() {
 		return String.format("Qwen3MoeConfig{dim=%d, expertHiddenDim=%d, layers=%d, heads=%d/%d,"

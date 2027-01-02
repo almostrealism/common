@@ -17,12 +17,15 @@
 package org.almostrealism.ml.sovits;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestProperties;
 import org.almostrealism.util.TestSuiteBase;
@@ -42,7 +45,7 @@ import java.util.Set;
  * the coarse pitch bins, the published weight layout, and (as a long test) the cost of one second
  * of output at the published configuration.
  */
-public class SoVitsModelTest extends TestSuiteBase {
+public class SoVitsModelTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/** Content frames of the small cases. */
 	private static final int FRAMES = 6;
@@ -153,6 +156,7 @@ public class SoVitsModelTest extends TestSuiteBase {
 		SoVitsConfig config = smallConfig();
 		StateDictionary weights = new StateDictionary(syntheticWeights(config, WEIGHT_SEED));
 		SoVitsModel model = new SoVitsModel(config, weights, 1, FRAMES);
+		Process.optimized(model.setup()).get().run();
 		PackedCollection[] in = inputs(config, 7, 1, NOISE_SEED);
 		int hidden = config.getHiddenChannels();
 		int latent = config.getLatentChannels();
@@ -197,6 +201,7 @@ public class SoVitsModelTest extends TestSuiteBase {
 		SoVitsConfig config = smallConfig();
 		StateDictionary weights = new StateDictionary(syntheticWeights(config, WEIGHT_SEED));
 		SoVitsModel model = new SoVitsModel(config, weights, 1, FRAMES);
+		Process.optimized(model.setup()).get().run();
 		PackedCollection[] in = inputs(config, 7, 1, NOISE_SEED);
 
 		CollectionProducer g = model.speakerEmbedding(cp(in[3]));
@@ -279,6 +284,32 @@ public class SoVitsModelTest extends TestSuiteBase {
 				.evaluate().doubleStream().toArray();
 		Assert.assertArrayEquals(new double[] {1, 1, expected440, 255, 255}, bins, 0.0);
 		model.destroy();
+		weights.destroy();
+	}
+
+	/**
+	 * A model whose last residual convolution has no weight fails to assemble, after the filters of
+	 * every earlier weight-normalised convolution were allocated, and leaves none of its state
+	 * allocated and every weight of the caller usable.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void missingWeightReleasesState() {
+		SoVitsConfig config = smallConfig();
+		Map<String, PackedCollection> incomplete = syntheticWeights(config, WEIGHT_SEED);
+		int lastBlock = config.getUpsampleStages() * config.getResidualBlocks() - 1;
+		String missing = "dec.resblocks." + lastBlock + ".convs2.1.weight_v";
+		Assert.assertNotNull(missing + " is not a published weight", incomplete.remove(missing));
+
+		StateDictionary weights = new StateDictionary(incomplete);
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+		IllegalArgumentException failure = Assert.assertThrows(IllegalArgumentException.class,
+				() -> new SoVitsModel(config, weights, 1, FRAMES));
+		log("failure=" + failure.getMessage());
+		Assert.assertEquals("the failed model left memory allocated: " +
+				describeAllocatedMemory(5), 0, allocatedSince(baseline));
+
+		incomplete.forEach((name, weight) ->
+				Assert.assertFalse(name + " was released", weight.isDestroyed()));
 		weights.destroy();
 	}
 

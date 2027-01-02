@@ -64,4 +64,29 @@ public class MemoryPeakSamplerTest extends TestSuiteBase implements AllocationTe
 					sampler.peakAllocatedMemory() < before + bufferBytes);
 		}
 	}
+
+	/**
+	 * Memory that was already garbage when the sampler started is released before its baseline
+	 * is read, so that its release cannot offset what the measured stage allocates: a buffer of
+	 * the same size allocated after starting raises the peak above the starting reading by its
+	 * full size.
+	 */
+	@Test(timeout = 120000)
+	public void garbageIsReleasedBeforeTheBaseline() {
+		long empty = allocatedMemory();
+		new PackedCollection(SIZE).fill(1.0);
+		assertTrue("the abandoned buffer must still be tracked", allocatedMemory() > empty);
+
+		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
+			long initial = sampler.allocatedMemory();
+			PackedCollection buffer = new PackedCollection(SIZE);
+			buffer.fill(1.0);
+			long bufferBytes = allocatedMemory() - initial;
+
+			assertTrue("the buffer must be tracked", bufferBytes > 0);
+			assertTrue("the peak must rise by the whole buffer",
+					sampler.peakAllocatedMemory() - initial >= bufferBytes);
+			buffer.destroy();
+		}
+	}
 }

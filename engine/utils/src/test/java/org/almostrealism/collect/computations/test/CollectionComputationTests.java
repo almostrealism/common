@@ -159,6 +159,57 @@ public class CollectionComputationTests extends TestSuiteBase {
 	}
 
 	/**
+	 * {@code withRow} returns the collection, in its own shape, with exactly the indexed row
+	 * replaced, for the first, a middle and the last row. The source is left as it was, and the
+	 * result may be assigned back over it.
+	 */
+	@Test(timeout = 60000)
+	public void withRowReplacesOnlyTheIndexedRow() {
+		int rowCount = 4;
+		int rowLength = 3;
+		PackedCollection table = integers(0, rowCount * rowLength).add(1.0)
+				.reshape(shape(rowCount, rowLength)).evaluate();
+		PackedCollection row = pack(-1.0, -2.0, -3.0);
+		PackedCollection index = new PackedCollection(1);
+		double[] original = table.toArray();
+
+		for (int r : new int[] {0, 2, rowCount - 1}) {
+			index.fill(r);
+			double[] expected = original.clone();
+			System.arraycopy(row.toArray(), 0, expected, r * rowLength, rowLength);
+
+			PackedCollection result = withRow(cp(table), cp(index), cp(row)).evaluate();
+			Assert.assertArrayEquals(new int[] {rowCount, rowLength}, result.getShape().extent());
+			Assert.assertArrayEquals("row " + r, expected, result.toArray(), 0.0);
+			Assert.assertArrayEquals("source after row " + r, original, table.toArray(), 0.0);
+
+			PackedCollection updated = new PackedCollection(shape(rowCount, rowLength));
+			a(cp(updated), cp(table)).get().run();
+			a(cp(updated), withRow(cp(updated), cp(index), cp(row))).get().run();
+			Assert.assertArrayEquals("in place, row " + r, expected, updated.toArray(), 0.0);
+		}
+	}
+
+	/**
+	 * {@code withRow} rejects, when it is created, a row whose length does not divide the
+	 * collection, a row longer than the collection, and a collection with more elements than a
+	 * 32-bit offset can address.
+	 */
+	@Test(timeout = 30000)
+	public void withRowRejectsPartialRowsAndOversizedCollections() {
+		Producer<PackedCollection> index = c(0.0);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> withRow(zeros(shape(4, 3)), index, zeros(shape(5))));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> withRow(zeros(shape(4, 3)), index, zeros(shape(24))));
+
+		int rowLength = 1_000_000_000;
+		IllegalArgumentException oversized = Assert.assertThrows(IllegalArgumentException.class,
+				() -> withRow(zeros(shape(3, rowLength)), index, zeros(shape(rowLength))));
+		assertTrue(oversized.getMessage().startsWith("withRow"));
+	}
+
+	/**
 	 * Tests integer index assignment.
 	 */
 	@Test(timeout = 30000)

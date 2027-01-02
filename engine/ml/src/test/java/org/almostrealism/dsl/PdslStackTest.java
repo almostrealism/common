@@ -235,6 +235,43 @@ public class PdslStackTest extends TestSuiteBase {
 		compiled.destroy();
 	}
 
+	/**
+	 * {@code stack group as name, index} binds {@code index} to the position of each member, so the
+	 * body can select the member's slice of a collection the caller passes in. Each block here adds
+	 * row {@code index} of {@code biases} after scaling, and only the rows taken in member order give
+	 * {@code 6x + 150}: the same row for every member would give {@code 6x + 100}.
+	 */
+	@Test(timeout = 120000)
+	public void stackBindsMemberIndex() {
+		String source = "model shifted(weights: checkpoint, biases: weight) {\n"
+				+ "    stack weights.blocks as block, i {\n"
+				+ "        dense(block.weight, range(biases, [4], i * 4))\n"
+				+ "    }\n"
+				+ "}\n";
+
+		try (PackedCollection biases = new PackedCollection(shape(3, DIM));
+			 PackedCollection input = new PackedCollection(shape(1, DIM))) {
+			biases.fill(10, 10, 10, 10, 20, 20, 20, 20, 30, 30, 30, 30);
+			Map<String, Object> extraArgs = new HashMap<>();
+			extraArgs.put("biases", biases);
+
+			PdslLoader loader = new PdslLoader();
+			Model model = loader.buildModel(loader.parse(source), "shifted",
+					new TraversalPolicy(1, DIM), scaledIdentities(1.0, 2.0, 3.0), extraArgs);
+			CompiledModel compiled = model.compile(false);
+			input.fill(1.0, 2.0, 3.0, 4.0);
+
+			double[] output = compiled.forward(input).toArray();
+			for (int i = 0; i < DIM; i++) {
+				Assert.assertEquals("element " + i, (1.0 + i) * 6.0 + 150.0, output[i], 1e-6);
+			}
+
+			compiled.destroy();
+			model.destroy();
+			Assert.assertFalse("the caller's biases were released", biases.isDestroyed());
+		}
+	}
+
 	/** A stack over a group that holds no weights is rejected. */
 	@Test(timeout = 60000)
 	public void stackRejectsEmptyGroup() {

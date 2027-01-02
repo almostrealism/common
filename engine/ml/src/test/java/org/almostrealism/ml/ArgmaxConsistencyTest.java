@@ -17,19 +17,25 @@
 package org.almostrealism.ml;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.CompilationMeasurement;
+import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Supplier;
+
 /**
- * Pins the host-side argmax behavior shared by
- * {@link org.almostrealism.collect.CollectionFeatures#argmax(double[])},
- * {@link PackedCollection#argmax()} and the greedy branch of
+ * Pins the argmax behavior shared by the host-side
+ * {@link org.almostrealism.collect.CollectionFeatures#argmax(double[])} and
+ * {@link PackedCollection#argmax()} and the device greedy selection of
  * {@link AutoregressiveModel#sampleToken(PackedCollection, int, double, double, java.util.Random)},
  * so that all three agree on the same input: the index of the largest value,
  * the first such index when the maximum is tied, and {@code -1} for an empty input.
  */
-public class ArgmaxConsistencyTest extends TestSuiteBase {
+public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationMeasurementFeatures {
 
 	/** Number of values in {@link #distinct()} and {@link #tied()}. */
 	private static final int SIZE = 5;
@@ -105,10 +111,66 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Empty inputs have no maximum, for both the array form and the greedy sampler. A
-	 * {@code vocabSize} of {@code 0} routes an empty {@code values} array through
-	 * {@code argmax}, so the sampler agrees with the array form and yields {@code -1}
-	 * rather than throwing.
+	 * The greedy selection a generator keeps compiled agrees with the host argmax: the
+	 * unique maximum, the first of tied maxima, and only the first {@code vocabSize} logits
+	 * considered. The operation compiled by the first call is reused by the later ones, and a
+	 * positive temperature without a source of randomness is still greedy. Destroying a generator
+	 * a second time is harmless.
+	 */
+	@Test(timeout = 60000)
+	public void deviceGreedySamplerAgreesWithHost() {
+		try (PackedCollection position = new PackedCollection(1);
+			 PackedCollection temperature = new PackedCollection(1)) {
+			AutoregressiveModel<Integer> distinctModel =
+					new AutoregressiveModel<>(position, null, null, null, temperature);
+			AutoregressiveModel<Integer> truncatedModel =
+					new AutoregressiveModel<>(position, null, null, null, temperature);
+
+			try {
+				Assert.assertEquals(2, distinctModel.sampleToken(distinct(), SIZE, null));
+				Assert.assertEquals(1, distinctModel.sampleToken(tied(), SIZE, null));
+				Assert.assertEquals(3, distinctModel.sampleToken(
+						pack(0.0, 1.0, 2.0, 9.0, 4.0), SIZE, null));
+
+				Assert.assertEquals(0, truncatedModel.sampleToken(distinct(), 2, null));
+
+				distinctModel.setTemperature(0.8);
+				Assert.assertEquals(2, distinctModel.sampleToken(distinct(), SIZE, null));
+			} finally {
+				distinctModel.destroy();
+				truncatedModel.destroy();
+			}
+
+			distinctModel.destroy();
+		}
+	}
+
+	/**
+	 * The static greedy sampler builds its selection on every call, but only the first call
+	 * compiles a kernel: a later call is matched by signature to the instructions the first one
+	 * compiled, so a decode loop that calls it once per token does not compile once per token.
+	 */
+	@Test(timeout = 60000)
+	public void repeatedStaticGreedySelectionReusesKernel() {
+		List<Integer> tokens = new ArrayList<>();
+		Supplier<PackedCollection> select = () -> {
+			PackedCollection logits = distinct();
+			tokens.add(AutoregressiveModel.sampleToken(logits, SIZE, 0.0, 1.0, null));
+			return logits;
+		};
+
+		CompilationMeasurement cold = measureCompilation("staticGreedy/cold", select);
+		CompilationMeasurement warm = measureWarmCompilation("staticGreedy/warm", select);
+
+		Assert.assertTrue("first greedy selection compiled no kernel", cold.getKernels() > 0);
+		Assert.assertEquals(0, warm.getKernels());
+		Assert.assertEquals(List.of(2, 2), tokens);
+	}
+
+	/**
+	 * Empty inputs have no maximum, for both the array form and the greedy sampler: with a
+	 * {@code vocabSize} of {@code 0} the sampler agrees with the array form and yields
+	 * {@code -1} rather than throwing.
 	 */
 	@Test(timeout = 30000)
 	public void emptyInput() {

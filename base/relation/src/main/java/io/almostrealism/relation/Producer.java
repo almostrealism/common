@@ -177,6 +177,11 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * guaranteed-unoptimized evaluation therefore requires a producer that has not
 	 * yet been optimized.</p>
 	 *
+	 * <p>Unlike {@link #evaluate(Object...)}, this releases nothing the evaluable memoized. A
+	 * producer that caches what {@link #get()} returns keeps those values for its next
+	 * evaluation; otherwise they are reclaimed along with the evaluable. To release them at a
+	 * known point, hold the evaluable and call {@link Memoizing#releaseMemoized(Object)}.</p>
+	 *
 	 * @param args arguments to pass to the evaluation
 	 * @return the computed result
 	 *

@@ -51,6 +51,15 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	/** How many ticks pass between physical-footprint samples. */
 	public static final int PHYSICAL_EVERY_TICKS = 5;
 
+	/** The interval between readings while waiting for pending releases, in milliseconds. */
+	public static final long RELEASE_POLL_MILLIS = 50;
+
+	/** How many consecutive readings must not fall for pending releases to count as settled. */
+	public static final int STABLE_READINGS = 5;
+
+	/** The longest wait for pending releases, in milliseconds. */
+	public static final long RELEASE_WAIT_MILLIS = 5000;
+
 	/** Bytes in a megabyte, for formatted rows. */
 	public static final double MB = 1024.0 * 1024.0;
 
@@ -77,11 +86,16 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	private volatile boolean running;
 
 	/**
-	 * Starts the sampling thread, resetting the peaks first.
+	 * Starts the sampling thread, after {@linkplain #awaitPendingReleases() waiting for memory
+	 * that is already garbage to be released} and then resetting the peaks. Without that wait,
+	 * memory left unreachable by earlier work could be released while the measured stage runs,
+	 * offsetting what the stage allocates, so that the peak would understate it or never rise
+	 * above the reading it started from.
 	 *
 	 * @return this sampler
 	 */
 	public MemoryPeakSampler start() {
+		awaitPendingReleases();
 		resetPeaks();
 		running = true;
 		thread = new Thread(() -> {
@@ -99,6 +113,37 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 		thread.setDaemon(true);
 		thread.start();
 		return this;
+	}
+
+	/**
+	 * Collects the heap and waits until tracked memory stops falling: a block whose owner became
+	 * unreachable is released only after the collector finds it and the provider's release thread
+	 * processes it, so tracked memory keeps falling for a moment after the collection. The wait
+	 * ends once {@link #STABLE_READINGS} consecutive readings, {@link #RELEASE_POLL_MILLIS} ms
+	 * apart, have not fallen, or after {@link #RELEASE_WAIT_MILLIS} ms.
+	 *
+	 * @return the tracked bytes once releases have settled
+	 */
+	public long awaitPendingReleases() {
+		System.gc();
+		long deadline = System.currentTimeMillis() + RELEASE_WAIT_MILLIS;
+		long tracked = allocatedMemory();
+		int stable = 0;
+
+		while (stable < STABLE_READINGS && System.currentTimeMillis() < deadline) {
+			try {
+				Thread.sleep(RELEASE_POLL_MILLIS);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				break;
+			}
+
+			long reading = allocatedMemory();
+			stable = reading < tracked ? 0 : stable + 1;
+			tracked = reading;
+		}
+
+		return tracked;
 	}
 
 	/** Stops the sampling thread. */

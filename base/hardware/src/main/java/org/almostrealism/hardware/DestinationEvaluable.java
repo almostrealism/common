@@ -289,27 +289,33 @@ public class DestinationEvaluable<T extends MemoryBank> implements
 	 *
 	 * <p>Uses one of three execution strategies:</p>
 	 * <ol>
-	 *   <li><b>Provider strategy:</b> If operation is a {@link Provider}, delegates to
-	 *       {@code operation.into(destination).evaluate(args)} for efficient evaluation</li>
 	 *   <li><b>Kernel strategy:</b> If operation is an {@link AcceleratedOperation} kernel,
 	 *       dispatches a single hardware kernel that writes directly to destination</li>
+	 *   <li><b>Destination strategy:</b> If the operation is a {@link Provider}, or
+	 *       {@link Evaluable#acceptsDestination(Object, Object...) accepts} the destination so that
+	 *       evaluating into it runs exactly as evaluating without one would, delegates to
+	 *       {@code operation.into(destination).evaluate(args)}</li>
 	 *   <li><b>Element-wise strategy:</b> Otherwise, iterates over destination elements,
 	 *       evaluating operation for each element and writing results individually</li>
 	 * </ol>
 	 *
 	 * <p>For element-wise strategy, arguments must be {@link MemoryBank}s with matching counts.
-	 * The operation is called as: {@code result[i] = operation.evaluate(args[0].get(i), args[1].get(i), ...)}.</p>
+	 * The operation is called as: {@code result[i] = operation.evaluate(args[0].get(i), args[1].get(i), ...)}.
+	 * Each result must fill its element exactly, so a destination of the wrong size is refused
+	 * rather than partly written.</p>
 	 *
 	 * @param args The input arguments (typically {@link MemoryBank}s for element-wise evaluation)
 	 * @return The destination bank containing the results
 	 * @throws HardwareException if evaluation fails
+	 * @throws IllegalArgumentException if a result of the element-wise strategy does not have the
+	 *                                  size of an element of the destination
 	 */
 	@Override
 	public T evaluate(Object... args) {
-		if (operation instanceof Provider<T>) {
-			operation.into(destination).evaluate(args);
-		} else if (operation instanceof AcceleratedOperation) {
+		if (operation instanceof AcceleratedOperation) {
 			dispatch(args, null).getSemaphore().waitFor();
+		} else if (operation instanceof Provider<T> || operation.acceptsDestination(destination, args)) {
+			operation.into(destination).evaluate(args);
 		} else {
 			String name = operation instanceof Named ? ((Named) operation).getName() : OperationAdapter.operationName(null, getClass(), "function");
 			if (HardwareOperator.enableVerboseLog) log("Evaluating " + name + " kernel...");
@@ -326,6 +332,11 @@ public class DestinationEvaluable<T extends MemoryBank> implements
 
 					r = operation.evaluate(o);
 					if (r == null) r = replaceNull(o);
+
+					if (r != null && r.getMemLength() != destination.getAtomicMemLength()) {
+						throw new IllegalArgumentException("A result of " + r.getMemLength() + " values does not fill element " +
+								i + " of a destination whose elements hold " + destination.getAtomicMemLength());
+					}
 
 					destination.set(i, r);
 				} catch (UnsupportedOperationException e) {

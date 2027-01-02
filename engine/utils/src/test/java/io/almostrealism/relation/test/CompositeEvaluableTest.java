@@ -16,6 +16,7 @@
 
 package io.almostrealism.relation.test;
 
+import io.almostrealism.code.AdaptEvaluable;
 import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
@@ -132,6 +133,31 @@ public class CompositeEvaluableTest extends TestSuiteBase {
 				new CompositeEvaluable<>(evaluation, size -> new PackedCollection(size), List.of()).createDestination(5);
 		Assert.assertEquals("the evaluation must not be asked when there is a factory", 3, requested.get());
 		Assert.assertEquals(5, ((PackedCollection) created).getMemLength());
+	}
+
+	/**
+	 * An {@link AdaptEvaluable} evaluates its primary evaluable with the value of each argument
+	 * evaluable, in order, creates the destinations of the primary evaluable, and releases the
+	 * primary and every argument evaluable once.
+	 */
+	@Test(timeout = 10000)
+	public void adaptEvaluableSuppliesArgumentValues() {
+		AtomicInteger releases = new AtomicInteger();
+		Evaluable<String> primary = new ReleaseCountingEvaluable<>(args -> args[0] + "-" + args[1], releases);
+		Evaluable<String> first = new ReleaseCountingEvaluable<>(args -> "a" + args[0], releases);
+		Evaluable<String> second = new ReleaseCountingEvaluable<>(args -> "b" + args[0], releases);
+
+		AdaptEvaluable<String> adapted = new AdaptEvaluable<>(primary, first, second);
+		Assert.assertEquals("a1-b1", adapted.evaluate(1));
+
+		adapted.releaseMemoized();
+		Assert.assertEquals(3, releases.get());
+		Assert.assertEquals("a2-b2", adapted.evaluate(2));
+
+		Evaluable<PackedCollection> allocating =
+				new CompositeEvaluable<>(args -> null, size -> new PackedCollection(size), List.of());
+		Assert.assertEquals(4, ((PackedCollection)
+				new AdaptEvaluable<>(allocating).createDestination(4)).getMemLength());
 	}
 
 	/**

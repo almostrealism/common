@@ -19,8 +19,6 @@ package io.almostrealism.code;
 import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 
-import java.util.stream.Stream;
-
 /**
  * The {@link AdaptEvaluable} provides a way for an {@link Evaluable}
  * to accept {@link Evaluable}s of its arguments instead of the arguments
@@ -29,12 +27,16 @@ import java.util.stream.Stream;
  * if all the supplied producers accept the exact same arguments in
  * the same order.
  *
- * <p>It is a {@link CompositeEvaluable} whose components are the primary evaluable and the
- * argument evaluables, so releasing it releases what each of them has memoized.</p>
+ * <p>It is a {@link CompositeEvaluable} whose evaluation is the primary evaluable and whose
+ * components are the argument evaluables, so its destinations are those of the primary
+ * evaluable, and releasing it releases what each of them has memoized.</p>
  *
  * @author  Michael Murray
  */
 public class AdaptEvaluable<T> extends CompositeEvaluable<T> {
+	/** The evaluables that compute argument values for the primary evaluable. */
+	private final Evaluable[] args;
+
 	/**
 	 * Creates an adapted evaluable that computes its arguments from other evaluables.
 	 *
@@ -42,25 +44,18 @@ public class AdaptEvaluable<T> extends CompositeEvaluable<T> {
 	 * @param args the evaluables that compute argument values for {@code p}
 	 */
 	public AdaptEvaluable(Evaluable<T> p, Evaluable... args) {
-		super(adapt(p, args), Stream.concat(Stream.of(p), Stream.of(args)).toList());
+		super(p, (Object[]) args);
+		this.args = args;
 	}
 
-	/**
-	 * Returns the evaluation of {@code p} applied to the values of {@code args}.
-	 *
-	 * @param p    the primary evaluable
-	 * @param args the evaluables that compute argument values for {@code p}
-	 * @param <T>  the type of the result
-	 * @return an evaluable that evaluates every argument and then {@code p}
-	 */
-	private static <T> Evaluable<T> adapt(Evaluable<T> p, Evaluable... args) {
-		return arguments -> {
-			Object values[] = new Object[args.length];
-			for (int i = 0; i < args.length; i++) {
-				values[i] = args[i].evaluate(arguments);
-			}
+	/** {@inheritDoc} Evaluates the primary evaluable with the value of each argument evaluable. */
+	@Override
+	public T evaluate(Object... arguments) {
+		Object[] values = new Object[args.length];
+		for (int i = 0; i < args.length; i++) {
+			values[i] = args[i].evaluate(arguments);
+		}
 
-			return p.evaluate(values);
-		};
+		return super.evaluate(values);
 	}
 }

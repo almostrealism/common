@@ -17,13 +17,13 @@
 package org.almostrealism.layers;
 
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Nameable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
-import org.almostrealism.graph.Receptor;
-import org.almostrealism.hardware.OperationList;
+import org.almostrealism.graph.CellAdapter;
 
 import java.util.function.Supplier;
 
@@ -49,17 +49,15 @@ import java.util.function.Supplier;
  * @see DefaultCellularLayer
  * @author Michael Murray
  */
-public class BackPropagationCell implements Cell<PackedCollection>, Learning, Nameable, Destroyable, CodeFeatures {
-	/** The human-readable name for this cell, used in diagnostics and logging. */
-	private String name;
-
+public class BackPropagationCell extends CellAdapter<PackedCollection>
+		implements Learning, Nameable, Destroyable, CodeFeatures {
 	/**
-	 * The gradient propagation strategy to invoke during backpropagation. The constructor's
-	 * contract makes this cell responsible for it, so {@link #destroy()} destroys it. It is not
-	 * {@link io.almostrealism.lifecycle.Owned}, because that annotation is reserved for values an
-	 * object creates itself.
+	 * The gradient propagation strategy to invoke during backpropagation, released with this cell
+	 * together with the gradients it stores. The forward input belongs to the layer that records
+	 * it, and the upstream receptor to the preceding layer.
 	 */
-	private final BackPropagation propagation;
+	@Owned
+	private BackPropagation propagation;
 
 	/**
 	 * Supplies the forward-pass input collection, set by the owning layer after construction.
@@ -67,9 +65,6 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 	 * layer records into at that time rather than the one it held when this cell was wired.
 	 */
 	private Supplier<PackedCollection> input;
-
-	/** The upstream receptor receiving the propagated gradient. */
-	private Receptor<PackedCollection> next;
 
 	/**
 	 * Creates a new BackPropagationCell with the given name and propagation strategy.
@@ -88,18 +83,6 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 
 	/**
 	 * {@inheritDoc}
-	 */
-	@Override
-	public String getName() { return name; }
-
-	/**
-	 * {@inheritDoc}
-	 */
-	@Override
-	public void setName(String name) { this.name = name; }
-
-	/**
-	 * {@inheritDoc}
 	 *
 	 * <p>Delegates the parameter update to the propagation strategy if it supports learning.</p>
 	 *
@@ -115,23 +98,18 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 	/**
 	 * {@inheritDoc}
 	 *
-	 * @return an empty setup operation
-	 */
-	@Override
-	public Supplier<Runnable> setup() { return new OperationList(); }
-
-	/**
-	 * {@inheritDoc}
-	 *
 	 * <p>Invokes the backpropagation strategy with the given gradient and the stored
-	 * forward-pass input, propagating the resulting gradient to the upstream receptor.</p>
+	 * forward-pass input, propagating the resulting gradient to the meter, if there is one,
+	 * and then to the upstream receptor. With neither, the strategy is given no receptor, so that
+	 * it need not compute a gradient nothing reads.</p>
 	 *
 	 * @param gradient the gradient of the loss with respect to this layer's output
 	 * @return a supplier that performs gradient computation and parameter updates
 	 */
 	@Override
 	public Supplier<Runnable> push(Producer<PackedCollection> gradient) {
-		return propagation.propagate(gradient, p(input == null ? null : input.get()), next);
+		return propagation.propagate(gradient, p(input == null ? null : input.get()),
+				getMeter() == null ? getReceptor() : super::push);
 	}
 
 	/**
@@ -155,28 +133,5 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 	 */
 	public void setForwardInput(Supplier<PackedCollection> input) {
 		this.input = input;
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * @param next the upstream receptor to receive the propagated gradient
-	 */
-	@Override
-	public void setReceptor(Receptor<PackedCollection> next) {
-		Cell.warnReceptorReplacement(this, this.next);
-		this.next = next;
-	}
-
-	/**
-	 * Destroys the {@link BackPropagation} this cell was constructed with, releasing the memory
-	 * it allocated for the backward passes it built. Destroying the cell again is safe, since
-	 * {@link Destroyable#destroy()} is idempotent. Neither the forward input nor the downstream
-	 * receptor is released: this cell borrows both.
-	 */
-	@Override
-	public void destroy() {
-		if (propagation != null) propagation.destroy();
-		Destroyable.super.destroy();
 	}
 }

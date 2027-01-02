@@ -227,27 +227,13 @@ public class DatasetBatchTest extends TestSuiteBase implements AllocationTestFea
 		Set<NativeRef<?>> before = allocatedBlocks();
 		assertRejected(() -> ValueTarget.stack(countMismatch));
 		assertRejected(() -> ValueTarget.stack(shapeMismatch));
-		Assert.assertEquals("A rejected batch left stacked tensors allocated", 0, newBlocks(before));
+		Assert.assertEquals("A rejected batch left stacked tensors allocated", 0, blocksSince(before).size());
 
 		ValueTarget<PackedCollection> batch = ValueTarget.stack(List.of(
 				ValueTarget.<PackedCollection>of(input, expected).withArguments(vector),
 				ValueTarget.<PackedCollection>of(input, expected).withArguments(vector)));
-		Assert.assertEquals(3, newBlocks(before));
+		Assert.assertEquals(3, blocksSince(before).size());
 		Assert.assertEquals(2048, batch.getInput().getShape().getTotalSize());
-	}
-
-	/**
-	 * Returns the number of live native blocks that are absent from {@code before}. Blocks
-	 * released since {@code before} was taken do not affect the result, so unrelated garbage
-	 * reclaimed by the reference queue in the meantime cannot hide or fake an allocation.
-	 */
-	private int newBlocks(Set<NativeRef<?>> before) {
-		int count = 0;
-		for (NativeRef<?> block : allocatedBlocks()) {
-			if (!before.contains(block)) count++;
-		}
-
-		return count;
 	}
 
 	/**

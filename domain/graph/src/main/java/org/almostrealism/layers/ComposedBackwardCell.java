@@ -16,7 +16,6 @@
 
 package org.almostrealism.layers;
 
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
@@ -39,7 +38,7 @@ import java.util.function.Supplier;
  * releases the gradient buffers their propagations allocated. The branch and the input records
  * belong to others and are left alone.</p>
  */
-public class ComposedBackwardCell implements LayerFeatures.LearningCell, Destroyable, CodeFeatures {
+public class ComposedBackwardCell implements LayerFeatures.LearningCell, CodeFeatures {
 	/** A human-readable label for the composed layer, used to name the backward operation. */
 	private final String name;
 
@@ -108,4 +107,8 @@ public class ComposedBackwardCell implements LayerFeatures.LearningCell, Destroy
 	public void setReceptor(Receptor<PackedCollection> r) {
 		main.setReceptor(r);
 	}
+
+	/** Returns the receptor of the main propagation. */
+	@Override
+	public Receptor<PackedCollection> getReceptor() { return main.getReceptor(); }
 }

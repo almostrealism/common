@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware;
 
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.FixedEvaluable;
 import io.almostrealism.scope.ArrayVariable;
@@ -24,7 +25,13 @@ import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.hardware.mem.MemoryDataDestination;
 
+import java.util.Collection;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * The {@link Evaluable}s of the arguments of one operation, obtained from a
@@ -136,6 +143,28 @@ class ArgumentEvaluables<T> {
 		Evaluable[] evaluables = resolved;
 		Evaluable evaluable = evaluables == null ? null : evaluables[index];
 		return evaluable != null ? evaluable : evaluator.getEvaluable(arguments.get(index));
+	}
+
+	/**
+	 * Asks every evaluable of these arguments that is {@link Memoizing} to
+	 * {@link Memoizing#releaseMemoized() release} what it memoized while producing a value: the
+	 * ones {@link #prepare()} resolved, and the ones a snapshot obtained from {@link #get(int)}.
+	 * The two overlap without either containing the other. A snapshot can outlast a resolution,
+	 * and a preparation that fails partway publishes no snapshot although the resolved evaluables
+	 * it had already evaluated memoized constant arguments of their own. Each evaluable is asked
+	 * once, and every one is asked even when releasing an earlier one fails, as by
+	 * {@link Memoizing#releaseMemoized(Iterable)}.
+	 *
+	 * @param bound the evaluables the current snapshot holds
+	 */
+	void releaseMemoized(Collection<Evaluable> bound) {
+		Set<Evaluable> all = Collections.newSetFromMap(new IdentityHashMap<>());
+		all.addAll(bound);
+
+		Evaluable[] evaluables = resolved;
+		if (evaluables != null) Stream.of(evaluables).filter(Objects::nonNull).forEach(all::add);
+
+		Memoizing.releaseMemoized(all);
 	}
 
 	/**

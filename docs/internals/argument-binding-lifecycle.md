@@ -27,7 +27,9 @@ There is no separate "prepare arguments" pass any more. Preparation happens insi
 
 `ProcessDetailsFactory.prepare` builds an immutable `PreparedArguments` snapshot entirely
 in local variables and assigns it only once it is complete. `construct(PreparedArguments,
-Semaphore)` works only on locals.
+Semaphore)` works only on locals. The snapshot owns none of the memory it refers to: the output
+and the arguments belong to the caller, and the values of the constant arguments to the factory
+(see "Constant values are owned by the factory and outlive every invocation reading them" below).
 
 This matters because preparation can throw. One example is a kernel compile failure when
 an aggregate kernel exceeds a device's buffer-argument limit: Metal's buffer table has 31
@@ -145,6 +147,15 @@ ends it at once. Once it
 has begun, the invocation checks that every value it is about to bind is still available
 (`SharedResources.holdsAll`). A value may already have been destroyed, by a release. If so, the snapshot is prepared once more from its evaluables. Nothing that preparation
 evaluates can be destroyed before the invocation ends.
+
+A value the factory still holds whose memory can no longer be read, because other code destroyed
+it or freed the block behind it, is reported with an `IllegalStateException` rather than evaluated
+again. The test is `MemoryData.isAvailable()`, the same one that decides whether a snapshot can be
+reused and whether a kernel accepts the argument.
+
+`releaseMemoized()` also asks every argument evaluable to release what it memoized: those the
+current snapshot holds, and those resolved when the operation was loaded. The second group matters
+after a failed preparation, which leaves no snapshot referring to the evaluables it had run.
 
 `KernelMemoryGuard` answers a different question: when a provider may release a native block
 that has already been given up. It keeps only the native block, not the `MemoryData` handle a
