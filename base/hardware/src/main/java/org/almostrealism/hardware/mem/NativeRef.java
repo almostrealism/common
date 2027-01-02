@@ -112,6 +112,11 @@ public class NativeRef<T extends RAM> extends MemoryReference<T> {
 	private long address;
 	/** Size of the tracked memory block in bytes, cached for post-GC access. */
 	private long size;
+	/**
+	 * The measurement of its provider's budget that counted this block's bytes when the block was
+	 * registered, or {@link MemoryBudget#UNMEASURED} before then.
+	 */
+	private volatile long measurement = MemoryBudget.UNMEASURED;
 
 	/**
 	 * Creates a native reference for the given RAM instance and enqueues it with the given queue.
@@ -129,6 +134,20 @@ public class NativeRef<T extends RAM> extends MemoryReference<T> {
 	public long getAddress() { return address; }
 
 	public long getSize() { return size; }
+
+	/**
+	 * Returns the measurement of its provider's budget that counted this block's bytes.
+	 *
+	 * @return the measurement, or {@link MemoryBudget#UNMEASURED} if the block is not registered
+	 */
+	long getMeasurement() { return measurement; }
+
+	/**
+	 * Records the measurement of its provider's budget that counted this block's bytes.
+	 *
+	 * @param measurement the measurement
+	 */
+	void setMeasurement(long measurement) { this.measurement = measurement; }
 
 	@Override
 	public boolean equals(Object obj) {
