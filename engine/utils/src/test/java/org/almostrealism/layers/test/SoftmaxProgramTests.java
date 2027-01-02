@@ -109,10 +109,29 @@ public class SoftmaxProgramTests extends TestSuiteBase implements LayerFeatures,
 	 */
 	@Test(timeout = 60000)
 	public void singleRowLayersBuildOneProgram() {
-		PackedCollection input = pack(-1.0, 0.0, -2.0).reshape(shape(1, 3));
-		softmax(input.getShape());
+		assertSingleRowBuildsOneProgram(shape(1, 3));
+	}
+
+	/**
+	 * A single row held in the last axis of a shape of more than two dimensions is the same request for
+	 * both layers too, and both build the same computation.
+	 */
+	@Test(timeout = 60000)
+	public void singleRowOfHigherRankBuildsOneProgram() {
+		assertSingleRowBuildsOneProgram(shape(1, 1, 3));
+	}
+
+	/**
+	 * Asserts that the whole-tensor and the per-row softmax layers build the same computation for one
+	 * row of three logits in the given shape, and that it has the softmax of that row as its values.
+	 *
+	 * @param shape a shape of three elements whose last axis holds all of them
+	 */
+	private void assertSingleRowBuildsOneProgram(TraversalPolicy shape) {
+		PackedCollection input = pack(-1.0, 0.0, -2.0).reshape(shape);
+		softmax(shape);
 		Producer<PackedCollection> whole = operator.getResultant(cp(input));
-		softmax2d(input.getShape());
+		softmax2d(shape);
 		Producer<PackedCollection> rows = operator.getResultant(cp(input));
 
 		Assert.assertNotNull(Signature.of(whole));

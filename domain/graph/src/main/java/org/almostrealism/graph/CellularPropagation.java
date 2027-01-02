@@ -100,4 +100,17 @@ public interface CellularPropagation<T> {
 	 * @return {@code false} if every gradient pushed into this component would be discarded
 	 */
 	default boolean isGradientPropagated() { return getBackward() != null; }
+
+	/**
+	 * Returns whether a gradient pushed into the {@link #getBackward() backward cell} reaches the input
+	 * of this component. This is a stronger question than {@link #isGradientPropagated()}: a chain whose
+	 * last component propagates a gradient trains that component even when an earlier one discards the
+	 * gradient, but then nothing reaches the chain's input. Whatever depends on the gradient with respect
+	 * to the input, rather than on the component's own weights being trained, asks this.
+	 *
+	 * <p>A single component passes a gradient to its input exactly when it propagates one.</p>
+	 *
+	 * @return {@code true} if a gradient pushed into this component reaches its input
+	 */
+	default boolean isGradientPropagatedToInput() { return isGradientPropagated(); }
 }

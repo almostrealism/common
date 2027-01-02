@@ -337,8 +337,7 @@ public class BranchGradientOrderTest extends TestSuiteBase implements ModelTestF
 	@Test(timeout = 5 * 60000)
 	public void forwardOnlyFirstBlockInputGradientIsRefused() {
 		Model model = new Model(shape(SIZE), new GradientRecorder());
-		model.add(new ForwardOnlyBlock(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(107)).evaluate())
-				.apply(shape(SIZE))));
+		model.add(forwardOnlyDense(107));
 		model.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(109)).evaluate()));
 
 		IllegalArgumentException refused =
@@ -350,6 +349,128 @@ public class BranchGradientOrderTest extends TestSuiteBase implements ModelTestF
 			Assert.assertEquals(SIZE, output.getShape().getTotalSize());
 			Assert.assertNull(compiled.backward(pack(1.0, 1.0, 1.0)));
 		}
+	}
+
+	/**
+	 * A forward-only block in the middle of the chain stops the gradient before it reaches the blocks
+	 * in front of it, so the input gradient is never written even though the first block propagates
+	 * one. A model asked to return it is refused, and can still be compiled for training without it.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void forwardOnlyMiddleBlockInputGradientIsRefused() {
+		Model model = new Model(shape(SIZE), new GradientRecorder());
+		model.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(113)).evaluate()));
+		model.add(forwardOnlyDense(127));
+		model.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(131)).evaluate()));
+
+		Assert.assertTrue(model.firstBlock().isGradientPropagated());
+		Assert.assertFalse(model.isGradientPropagatedToInput());
+
+		IllegalArgumentException refused =
+				Assert.assertThrows(IllegalArgumentException.class, () -> model.compile(true, true));
+		Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("input gradient"));
+
+		try (CompiledModel compiled = model.compile(true)) {
+			PackedCollection output = compiled.forward(pack(1.0, 2.0, 3.0));
+			Assert.assertEquals(SIZE, output.getShape().getTotalSize());
+			Assert.assertNull(compiled.backward(pack(1.0, 1.0, 1.0)));
+		}
+	}
+
+	/**
+	 * A first block that is a chain led by a forward-only block reports that it propagates a gradient,
+	 * since its last child trains, but the gradient never reaches its input. A model asked to return the
+	 * input gradient is refused.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void chainLedByForwardOnlyBlockInputGradientIsRefused() {
+		SequentialBlock chain = new SequentialBlock(shape(SIZE));
+		chain.add(forwardOnlyDense(137));
+		chain.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(139)).evaluate()));
+
+		Model model = new Model(shape(SIZE), new GradientRecorder());
+		model.add(chain);
+		model.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(149)).evaluate()));
+
+		Assert.assertTrue(chain.isGradientPropagated());
+		Assert.assertFalse(chain.isGradientPropagatedToInput());
+
+		IllegalArgumentException refused =
+				Assert.assertThrows(IllegalArgumentException.class, () -> model.compile(true, true));
+		Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("input gradient"));
+	}
+
+	/**
+	 * Whether a gradient reaches the input of a composite: a chain only when every child passes it on,
+	 * an empty chain always, and a parallel block when any of its children does.
+	 */
+	@Test(timeout = 60000)
+	public void compositeReportsWhetherGradientReachesInput() {
+		SequentialBlock trainable = new SequentialBlock(shape(SIZE));
+		trainable.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(151)).evaluate()));
+		trainable.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(157)).evaluate()));
+
+		SequentialBlock trailing = new SequentialBlock(shape(SIZE));
+		trailing.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(163)).evaluate()));
+		trailing.add(forwardOnlyDense(167));
+
+		Assert.assertTrue(trainable.isGradientPropagatedToInput());
+		Assert.assertFalse(trailing.isGradientPropagated());
+		Assert.assertFalse(trailing.isGradientPropagatedToInput());
+		Assert.assertTrue(new SequentialBlock(shape(SIZE)).isGradientPropagatedToInput());
+		Assert.assertFalse(forwardOnlyDense(173).isGradientPropagatedToInput());
+
+		Assert.assertFalse(accumBlocks(shape(SIZE),
+				List.of(forwardOnlyDense(179), trailing)).isGradientPropagatedToInput());
+		Assert.assertTrue(accumBlocks(shape(SIZE),
+				List.of(forwardOnlyDense(181), trainable)).isGradientPropagatedToInput());
+	}
+
+	/**
+	 * A parallel block whose only child is a chain led by a forward-only block propagates a gradient,
+	 * which trains the last block of that chain, but none reaches its input: the two questions have
+	 * different answers for a parallel block as they do for its child.
+	 */
+	@Test(timeout = 60000)
+	public void parallelOfChainLedByForwardOnlyBlockTrainsWithoutReachingInput() {
+		SequentialBlock led = new SequentialBlock(shape(SIZE));
+		led.add(forwardOnlyDense(191));
+		led.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(193)).evaluate()));
+
+		Block parallel = accumBlocks(shape(SIZE), List.<Block>of(led));
+		Assert.assertTrue(parallel.isGradientPropagated());
+		Assert.assertFalse(parallel.isGradientPropagatedToInput());
+	}
+
+	/**
+	 * A parallel block none of whose children propagates a gradient still sends one sum upstream for
+	 * each gradient pushed into it, and that sum is zero.
+	 */
+	@Test(timeout = 60000)
+	public void parallelWithoutPropagatingChildrenSendsZeroSum() {
+		PackedCollection received = pack(5.0, 5.0, 5.0);
+		int[] deliveries = new int[1];
+
+		Block parallel = accumBlocks(shape(SIZE), List.of(forwardOnlyDense(197), forwardOnlyDense(199)));
+		Assert.assertFalse(parallel.isGradientPropagated());
+		parallel.getBackward().setReceptor(gradient -> {
+			deliveries[0]++;
+			return a("received", p(received.each()), gradient);
+		});
+
+		parallel.getBackward().push(c(shape(SIZE), 1.0, 2.0, 3.0)).get().run();
+		Assert.assertEquals("the pass must deliver one sum", 1, deliveries[0]);
+		Assert.assertArrayEquals(new double[] { 0.0, 0.0, 0.0 }, received.toArray(), 1e-6);
+	}
+
+	/**
+	 * {@return a dense block of random weights wrapped in a {@link ForwardOnlyBlock}}
+	 *
+	 * @param seed seed of the random weights
+	 */
+	private Block forwardOnlyDense(long seed) {
+		return new ForwardOnlyBlock(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(seed)).evaluate())
+				.apply(shape(SIZE)));
 	}
 
 	/** A sum that would be part of itself has no order in which it could be computed. */

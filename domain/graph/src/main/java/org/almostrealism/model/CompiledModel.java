@@ -24,7 +24,6 @@ import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.streams.Semaphore;
-import io.almostrealism.uml.Named;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
 import org.almostrealism.collect.PackedCollection;
@@ -417,10 +416,11 @@ public class CompiledModel implements TrainableModel, CodeFeatures {
 	 * @param returnGradient {@code true} to allocate and return the input gradient after backward
 	 * @param profile        operation profile for timing instrumentation; may be {@code null}
 	 * @return a compiled, ready-to-run model
-	 * @throws IllegalArgumentException if the input gradient is requested and the first block has no
-	 *                                  backward cell, does not keep the receptor for it, or does not
-	 *                                  {@link Block#isGradientPropagated() propagate} a gradient, so
-	 *                                  that it would never be written
+	 * @throws IllegalArgumentException if the input gradient is requested and a block of the main
+	 *                                  chain, at any depth, has no backward cell or discards the
+	 *                                  gradient before it reaches the input (see
+	 *                                  {@link Model#isGradientPropagatedToInput()}), so that it would
+	 *                                  never be written
 	 */
 	public static CompiledModel compile(Model model,
 										boolean backprop, boolean returnGradient,
@@ -459,16 +459,13 @@ public class CompiledModel implements TrainableModel, CodeFeatures {
 			if (returnGradient) {
 				Receptor<PackedCollection> gradientReceptor = out ->
 						Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out);
-				Receptor<PackedCollection> installed = existingBackwardReceptor == null ? gradientReceptor :
-						Receptor.to(existingBackwardReceptor, gradientReceptor);
-				if (firstBackward != null) firstBackward.setReceptor(installed);
-
-				// TODO(review): a forward-only block later in the chain, or leading a first SequentialBlock, is not caught here
-				if (firstBackward == null || firstBackward.getReceptor() != installed
-						|| !model.firstBlock().isGradientPropagated()) {
-					throw new IllegalArgumentException("The input gradient cannot be returned, because "
-							+ Named.nameOf(model.firstBlock()) + " does not propagate a gradient to its input");
+				if (!model.isGradientPropagatedToInput()) {
+					throw new IllegalArgumentException("The input gradient cannot be returned, because a block"
+							+ " of the model's main chain does not propagate a gradient to its input");
 				}
+
+				firstBackward.setReceptor(existingBackwardReceptor == null ? gradientReceptor :
+						Receptor.to(existingBackwardReceptor, gradientReceptor));
 			}
 
 			if (!backprop) {

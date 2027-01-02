@@ -116,17 +116,19 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * {@code shape}. For per-row normalization use
 	 * {@link #softmax2d(TraversalPolicy, ComputeRequirement...)} or
 	 * {@link #logSoftmax(Producer)}. The values are those of the framework's one softmax
-	 * computation, {@link #softmax(Producer)}. A shape that is already a single row is the same
-	 * request as a per-row softmax, so it is answered by
+	 * computation, {@link #softmax(Producer)}. A shape of two or more dimensions whose last axis
+	 * holds every element, such as {@code (1, n)} or {@code (1, 1, n)}, is already a single row, so
+	 * normalizing the whole tensor is the same request as a per-row softmax and it is answered by
 	 * {@link #softmax2d(TraversalPolicy, ComputeRequirement...)} itself.</p>
 	 *
 	 * @param shape the input/output shape
 	 * @return the softmax {@link CellularLayer}
 	 */
 	default CellularLayer softmax(TraversalPolicy shape) {
-		TraversalPolicy flat = shape(1, shape.getTotalSize());
-		if (shape.equalsIgnoreAxis(flat)) return softmax2d(shape);
+		int last = shape.getDimensions() - 1;
+		if (last > 0 && shape.length(last) == shape.getTotalSize()) return softmax2d(shape);
 
+		TraversalPolicy flat = shape(1, shape.getTotalSize());
 		return layer("softmax", shape, shape,
 				input -> softmax(traverse(1, c(input).reshape(flat))).reshape(shape));
 	}

@@ -435,6 +435,16 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	public Block firstBlock() { return blocks.firstBlock(); }
 
 	/**
+	 * Returns whether a gradient pushed back through the main chain reaches the model's input. It does
+	 * not when any block of the chain, at any depth, discards the gradient before it gets there, even
+	 * though the blocks after that one still train.
+	 *
+	 * @return {@code true} if the gradient with respect to the input can be computed
+	 * @see Block#isGradientPropagatedToInput()
+	 */
+	public boolean isGradientPropagatedToInput() { return blocks.isGradientPropagatedToInput(); }
+
+	/**
 	 * Returns the last block in the main chain.
 	 *
 	 * @return the last block

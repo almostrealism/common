@@ -806,6 +806,18 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The gradient passes through every child in turn, from the last to the first, so it reaches the
+	 * input of the chain only when every child passes it on to its own input. An empty chain passes it
+	 * upstream.</p>
+	 */
+	@Override
+	public boolean isGradientPropagatedToInput() {
+		return blocks.stream().allMatch(Block::isGradientPropagatedToInput);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Destroys every child block except the {@link #borrow(Block) borrowed} ones, which
 	 * belong to whoever supplied them, nulls the internal list, and releases the {@link Owned}
 	 * fields of subclasses. The receptors attached to this block's own cells are dropped, and

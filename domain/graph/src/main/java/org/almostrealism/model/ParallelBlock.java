@@ -257,6 +257,17 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Every child reads the same input, and the gradients they send back are added up, so the
+	 * gradient reaches the input when any child passes its part on to its own input.</p>
+	 */
+	@Override
+	public boolean isGradientPropagatedToInput() {
+		return children.stream().anyMatch(Block::isGradientPropagatedToInput);
+	}
+
+	/**
 	 * Pushes this block's output gradient into the backward chain of every child that has one. The
 	 * sum of what they emit is sent upstream even if none of them emits anything.
 	 *
