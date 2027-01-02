@@ -86,6 +86,9 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	/** Magnitude a section's largest gradient must exceed, so that a zero gradient cannot pass. */
 	private static final double MINIMUM_GRADIENT = 1e-3;
 
+	/** The PDSL layers the scale pass-through tests build. */
+	private static final String SCALE_FIXTURES = "/pdsl/test_scale_pass_through.pdsl";
+
 	/** Source of the random weights and inputs. */
 	private final Random random = new Random(7L);
 
@@ -666,8 +669,7 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		Assert.assertNotSame(map, forwarded(scale(maps, c(0.5), List.of()), map));
 
 		PdslLoader loader = new PdslLoader();
-		PdslNode.Program program = loader.parse(
-				"layer unit() {\n    scale(1.0)\n}\nlayer half() {\n    scale(0.5)\n}\n");
+		PdslNode.Program program = loader.parseResource(SCALE_FIXTURES);
 		Assert.assertSame(map, forwarded(loader.buildLayer(program, "unit", maps, new HashMap<>()), map));
 		Assert.assertNotSame(map, forwarded(loader.buildLayer(program, "half", maps, new HashMap<>()), map));
 	}
@@ -682,8 +684,7 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		TraversalPolicy maps = shape(1, 2, 3, 4);
 		Producer<PackedCollection> map = cp(new PackedCollection(maps));
 		PdslLoader loader = new PdslLoader();
-		PdslNode.Program program = loader.parse("layer weighted(batch: int, heads: int, "
-				+ "lambda: producer([batch, heads]), q: weight, k: weight) {\n    scale(lambda, 1, q, k)\n}\n");
+		PdslNode.Program program = loader.parseResource(SCALE_FIXTURES);
 
 		for (double lambda : new double[] { 1.0, 0.5 }) {
 			Map<String, Object> args = new HashMap<>();
