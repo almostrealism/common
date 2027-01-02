@@ -87,6 +87,21 @@ import java.util.OptionalInt;
  * @author Michael Murray
  */
 public abstract class IndexOfExtremumComputation extends TraversableRepeatedProducerComputation {
+	/**
+	 * The largest group for which a search for one position may be embedded in its consumer. The
+	 * embedded expression doubles with every element, while an isolated kernel has the same size
+	 * for any group, so beyond a few elements the cost of compiling the expression exceeds that of
+	 * compiling one more kernel.
+	 *
+	 * <p>Measured on a 64-bit ARM Linux machine with the JNI backend, for a consumer of the
+	 * positions in 1024 rows: embedded, the source is 2,700 characters for rows of 4 elements,
+	 * 41,000 for 8, 166,000 for 10 and 5.3 million for 15, which takes 6 seconds to compile;
+	 * isolated, it is about 2,500 characters in two kernels for every size. The two compile in
+	 * about the same time at 8 elements. A later run is 30 to 50 microseconds faster embedded.
+	 * Metal, OpenCL and CUDA were not measured.</p>
+	 */
+	private static final int EMBEDDED_SIZE_LIMIT = 8;
+
 	/** The number of elements in each group of the input. */
 	private final int size;
 
@@ -152,8 +167,9 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 	 * consumer, because its unrolled {@link #getValueAt(Expression)} is not linear in the
 	 * iteration count. Every step reads the input at the current index and also returns that
 	 * index, so the current index appears twice in each step and the expression doubles with
-	 * every iteration. The search is therefore embedded only when its iteration count is
-	 * within {@link #isolationCountThreshold}, as it was before the fusion floor existed.
+	 * every iteration. The search is therefore embedded only when its group is within
+	 * {@link #EMBEDDED_SIZE_LIMIT}, whatever its consumer (see
+	 * {@link #isIsolationTarget(ProcessContext)}).
 	 *
 	 * @param context the {@link ProcessContext} of the consumer
 	 * @return {@code false}
@@ -164,11 +180,13 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 	}
 
 	/**
-	 * Recommends isolating a search for more than one position whenever its output can be
-	 * reserved; a search for one position is recommended for isolation as its parent decides.
+	 * Recommends isolating a search for more than one position, or for one position in a group
+	 * larger than {@link #EMBEDDED_SIZE_LIMIT}, whenever its output can be reserved; a search for
+	 * one position in a smaller group is recommended for isolation as the parent class decides.
 	 * The recommendation is about cost, not correctness: the slots of an iteration read one
 	 * another, so the embedded form, {@link #getValueAt(Expression)}, repeats the whole search of
-	 * a group for every element of the output, while an isolated kernel searches each group once.
+	 * a group for every element of the output, while an isolated kernel searches each group once;
+	 * and even for one position the embedded expression grows exponentially with the group.
 	 * Either form produces the same positions, and the optimizer may decline the recommendation.
 	 *
 	 * @param context the {@link ProcessContext} in which the computation will execute
@@ -176,7 +194,8 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 	 */
 	@Override
 	public boolean isIsolationTarget(ProcessContext context) {
-		if (positions > 1 && getOutputSize() <= MemoryProvider.MAX_RESERVATION) return true;
+		boolean costly = positions > 1 || size > EMBEDDED_SIZE_LIMIT;
+		if (costly && getOutputSize() <= MemoryProvider.MAX_RESERVATION) return true;
 		return super.isIsolationTarget(context);
 	}
 

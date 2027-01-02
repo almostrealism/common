@@ -49,7 +49,7 @@ import java.util.function.Function;
  *
  * @author Michael Murray
  */
-public class ExpressionDeltaCoverageTests extends TestSuiteBase {
+public class ExpressionDeltaCoverageTests extends TestSuiteBase implements ComparisonSelectionTestFeatures {
 	/** The perturbation step used when forming central differences of the forward computation. */
 	private static final double STEP = 1e-3;
 
@@ -420,9 +420,9 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 	 * Tests the full Jacobian of the relu-like zero-branch conditional {@code x > 0 ? x : 0},
 	 * where the true branch is the differentiated input itself. Its derivative is the step function
 	 * (one where {@code x > 0}, zero elsewhere); a dropped mask makes it one everywhere. The
-	 * conditional form is used (rather than {@code greaterThan(x, 0, x, 0)}, which lowers to a
-	 * {@code GreaterThanCollection} that never builds a {@link io.almostrealism.expression.Mask})
-	 * so the masked-expression delta path is exercised.
+	 * conditional form is now the same {@code GreaterThanCollection} as {@code greaterThan}; the
+	 * masked-expression delta path of the expression selection it used to build is exercised by
+	 * {@link GreaterThanProgramTests#stepJacobiansAgree()}.
 	 */
 	@Test(timeout = 120000)
 	public void reluConditionalDelta() {
@@ -442,6 +442,52 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 		PackedCollection threshold = pack(1.0, 1.0, 1.0, 1.0);
 		assertReducedDeltaMatchesCentralDifference("x > 1 ? 2x : 0",
 				x -> greaterThanConditional(x, cp(threshold), x.multiply(2.0), c(0.0)),
+				pack(0.2, 0.7, 1.5, 2.5),
+				pack(0.5, -1.0, 2.0, 1.5),
+				pack(1.0, -2.0, 0.5, 3.0));
+	}
+
+	/**
+	 * Tests the reduced ({@link ReduceAxis#OUT} and {@link ReduceAxis#IN}) deltas of the zero-branch
+	 * selection {@code x > 1 ? 2x : 0} built as a masked expression, so that both contractions take
+	 * the {@code Mask.delta} path. A dropped mask leaks the derivative {@code 2} of the masked branch
+	 * through the two switched-off elements, which central differences report as zero.
+	 */
+	@Test(timeout = 120000)
+	public void maskedExpressionReducedDelta() {
+		PackedCollection threshold = pack(1.0, 1.0, 1.0, 1.0);
+		assertReducedDeltaMatchesCentralDifference("mask(x > 1, 2x)",
+				x -> expressionSelection(x, cp(threshold), x.multiply(2.0), c(0.0), false),
+				pack(0.2, 0.7, 1.5, 2.5),
+				pack(0.5, -1.0, 2.0, 1.5),
+				pack(1.0, -2.0, 0.5, 3.0));
+	}
+
+	/**
+	 * Tests the reduced deltas of the relu-like masked expression {@code x > 0 ? x : 0}, where the
+	 * selected branch is the differentiated input itself and the false branch is a literal zero.
+	 * Only the elements with {@code x > 0} may pass gradient in either contraction.
+	 */
+	@Test(timeout = 120000)
+	public void maskedExpressionReluReducedDelta() {
+		PackedCollection threshold = pack(0.0, 0.0, 0.0, 0.0);
+		assertReducedDeltaMatchesCentralDifference("mask(x > 0, x)",
+				x -> expressionSelection(x, cp(threshold), x, c(0.0), false),
+				pack(-1.5, -0.5, 0.7, 2.5),
+				pack(0.5, -1.0, 2.0, 1.5),
+				pack(1.0, -2.0, 0.5, 3.0));
+	}
+
+	/**
+	 * Tests the reduced deltas of a masked expression whose literal zero is the true branch,
+	 * {@code x > 1 ? 0 : 3x}: gradient must pass only where the condition fails, the opposite set of
+	 * elements from {@link #maskedExpressionReducedDelta()}.
+	 */
+	@Test(timeout = 120000)
+	public void maskedExpressionZeroTrueBranchReducedDelta() {
+		PackedCollection threshold = pack(1.0, 1.0, 1.0, 1.0);
+		assertReducedDeltaMatchesCentralDifference("mask(x <= 1, 3x)",
+				x -> expressionSelection(x, cp(threshold), c(0.0), x.multiply(3.0), false),
 				pack(0.2, 0.7, 1.5, 2.5),
 				pack(0.5, -1.0, 2.0, 1.5),
 				pack(1.0, -2.0, 0.5, 3.0));

@@ -97,6 +97,14 @@ public class CollectionRequestAuditTests extends TestSuiteBase implements Distri
 		assertSameProgram(sq(cp(x)), cp(x).sq());
 	}
 
+	/** {@code x.reciprocal()} and {@code pow(x, -1)} are {@code divide(c(1), x)}. */
+	@Test(timeout = 60000)
+	public void reciprocalIsQuotient() {
+		PackedCollection x = positiveValues();
+		assertSameProgram(divide(c(1.0), cp(x)), cp(x).reciprocal());
+		assertSameProgram(divide(c(1.0), cp(x)), pow(cp(x), c(-1.0)));
+	}
+
 	/**
 	 * {@code indicesOfMax(x, 1)} is {@code indexOfMax(x)} for a collection of any shape that is
 	 * traversed as one group, not only for a flat vector.
@@ -147,17 +155,6 @@ public class CollectionRequestAuditTests extends TestSuiteBase implements Distri
 	public void squareIsTwoComputations() {
 		PackedCollection x = values();
 		assertSeparateComputations(sq(cp(x)), pow(cp(x), c(2.0)));
-	}
-
-	/**
-	 * Finding: the reciprocal of {@code x} is a power through {@code x.reciprocal()} and a
-	 * quotient through {@code divide(c(1), x)}. The two are simplified to the same kernel source,
-	 * but they are different computations.
-	 */
-	@Test(timeout = 60000)
-	public void reciprocalIsTwoComputations() {
-		PackedCollection x = positiveValues();
-		assertSeparateComputations(cp(x).reciprocal(), divide(c(1.0), cp(x)));
 	}
 
 	/**

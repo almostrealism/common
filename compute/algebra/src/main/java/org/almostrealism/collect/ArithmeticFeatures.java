@@ -545,7 +545,9 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * }</pre>
 	 */
 	default CollectionProducer pow(Producer<PackedCollection> base, Producer<PackedCollection> exp) {
-		if (Algebraic.isIdentity(1, base)) {
+		if (shape(exp).getTotalSizeLong() == 1 && Algebraic.getConstant(exp).orElse(0.0) == -1.0) {
+			return reciprocal(base);
+		} else if (Algebraic.isIdentity(1, base)) {
 			TraversalPolicy shape = shape(exp);
 
 			if (shape.getTotalSizeLong() == 1) {
@@ -565,6 +567,33 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 						new CollectionExponentComputation(shape, args.get(0), args.get(1)),
 				args -> CollectionFeatures.getInstance().applyParentheses(args.get(0)) + " ^ " + CollectionFeatures.getInstance().applyParentheses(args.get(1)),
 				base, exp);
+	}
+
+	/**
+	 * Computes the element-wise reciprocal {@code 1 / x} of a collection producer.
+	 *
+	 * <p>This is the one computation of the reciprocal: the quotient
+	 * {@code divide(c(1.0), value)}. {@link CollectionProducer#reciprocal()} and
+	 * {@link #pow(Producer, Producer)} with a constant exponent of {@code -1} both return it, so
+	 * {@code x.reciprocal()}, {@code pow(x, c(-1.0))}, {@code x.pow(-1.0)} and
+	 * {@code divide(c(1.0), x)} are one program. The quotient is chosen over the power because its
+	 * kernel is a single division on every backend (the power computation reached the same division
+	 * only through strength reduction of its expression), and because its derivative is the
+	 * quotient rule {@code -1 / x²}, declared element-wise, rather than the power rule
+	 * {@code -1 * x^-2}, which is a second power. The values agree for every input, including
+	 * zero ({@code 1 / 0} is infinite) and the non-finite values: the reciprocal of an infinity is
+	 * a zero and the reciprocal of {@code NaN} is {@code NaN}. A backend that compiles with fast
+	 * math, such as Metal, does not guarantee arithmetic on those non-finite values.</p>
+	 *
+	 * <p>As for every {@link #divide(Producer, Producer)}, a divisor that is known when the graph is
+	 * built to be zero is rejected with {@link UnsupportedOperationException}; the power used to
+	 * build a computation that produced infinities for it.</p>
+	 *
+	 * @param value the producer supplying the values to invert
+	 * @return a {@link CollectionProducer} computing {@code 1 / x} for each element
+	 */
+	default CollectionProducer reciprocal(Producer<PackedCollection> value) {
+		return divide(c(1.0), value);
 	}
 
 	/**

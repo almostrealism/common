@@ -30,6 +30,7 @@ instance methods of `CollectionProducer`, `GradientFeatures`, `ActivationFeature
 | negation | `x.minus()`, `x.multiply(-1)` | `multiply(double)` dispatches `-1` to `minus()` |
 | square | `sq(x)`, `x.sq()` | the instance method calls `sq(this)` |
 | position of the maximum | `indexOfMax(x)`, `indicesOfMax(x, 1)` for `x` of any shape traversed as one group | `indicesOfMax` is the `IndexOfMaxComputation` for every `k` |
+| reciprocal | `x.reciprocal()`, `reciprocal(x)`, `pow(x, c(-1.0))`, `x.pow(-1.0)`, `divide(c(1.0), x)` | every path dispatches to the quotient `divide(c(1.0), x)` (evidence: `ReciprocalProgramTests`) |
 
 ## Findings: pairs that build different computations
 
@@ -54,13 +55,6 @@ once for each, and each differentiates by the rule of its own class.
 
 Evidence: `CollectionRequestAuditTests.squareIsTwoComputations`.
 
-### The reciprocal is two computations
-
-`x.reciprocal()` is the power `pow(x, -1)`; `divide(c(1.0), x)` is a quotient. As for the square,
-the kernel source is the same and the classes, signatures and derivative rules are not.
-
-Evidence: `CollectionRequestAuditTests.reciprocalIsTwoComputations`.
-
 ### The top-k routing stage computes the maximum score twice
 
 `TopKRoutingBlock` gathers the chosen scores with `rows(..., scores, indicesOfMax(scores, k))`,
@@ -77,8 +71,8 @@ gather at `indexOfMax(x)`).
 
 `CollectionFeatures.argmax(double[])` and `CollectionFeatures.topK(double[], int)` are Java loops
 over host arrays that answer the requests of `indexOfMax` and `indicesOfMax`. They are not
-programs, so `assertSameProgram` cannot compare them; they differ in behaviour at the edges (a
-run of negative infinities yields fewer than `k` positions from `topK`, and NaN is never chosen),
+programs, so `assertSameProgram` cannot compare them; `topK` differs from `indicesOfMax` at the
+edges (a run of negative infinities yields fewer than `k` positions, and NaN is never chosen),
 and they move the computation off the device.
 
 ## Pairs that only look alike

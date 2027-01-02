@@ -385,7 +385,6 @@ data.traverse(1).forEach(row -> {
 ```java
 data.print();                     // Pretty-print to stdout
 data.transpose();                 // Transpose a 2D collection
-data.argmax();                    // Index of the maximum value
 data.save(new File("data.dat"));  // Serialize to file
 
 // Load collections from file (returns an Iterable)

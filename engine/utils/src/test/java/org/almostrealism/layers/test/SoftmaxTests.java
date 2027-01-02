@@ -301,10 +301,14 @@ public class SoftmaxTests extends TestSuiteBase implements LayerFeatures, Distri
 		double[] expected = IntStream.range(0, size)
 				.mapToDouble(i -> -Math.exp(input.valueAt(0, i)) / tot)
 				.toArray();
-		int idx = gradient.argmax();
+		int idx;
+		try (PackedCollection position = indicesOfMax(cp(gradient), 1).evaluate()) {
+			idx = (int) position.toDouble(0);
+		}
+
 		log("Gradient max idx = " + idx);
 
-		expected[gradient.argmax()] += 1.0;
+		expected[idx] += 1.0;
 
 		for (int i = 0; i < result.length; i++) {
 			log("result[" + i + "] = " + result[i] +

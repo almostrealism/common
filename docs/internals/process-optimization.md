@@ -321,7 +321,10 @@ Two decisions consult it:
 - **Searches are excluded.** `IndexOfExtremumComputation` (`indexOfMax`, `indexOfMin`)
   never favors embedding by size. Its unrolled expression reads the input at the current
   index and also returns that index, so it doubles with every iteration rather than
-  growing linearly.
+  growing linearly. For the same reason its `isIsolationTarget` does not wait for
+  `isolationCountThreshold`: a search for one position is isolated when its groups have more
+  than `EMBEDDED_SIZE_LIMIT` (8) elements, and a search for several positions always is,
+  provided the output can be reserved.
 
 The per-comparison cosine similarity that `SimilarityOverheadTest` evaluates,
 `multiply(a, b).sum(1)` over `(100, 40, 1)` tensors divided by the product of their lengths,

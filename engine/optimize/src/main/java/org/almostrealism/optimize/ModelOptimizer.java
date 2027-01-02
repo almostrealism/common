@@ -103,10 +103,15 @@ import java.util.function.Supplier;
  * // Train
  * TrainingResult result = optimizer.optimize(100);  // Up to 100 epochs
  *
- * // Evaluate
- * double accuracy = optimizer.accuracy((expected, output) ->
- *     argmax(expected) == argmax(output)
- * );
+ * // Evaluate: compile the comparison once, then run it for each sample
+ * Evaluable<? extends PackedCollection> agreement = Process.optimized(
+ *     equals(indicesOfMax(v(outputShape, 0), 1), indicesOfMax(v(outputShape, 1), 1),
+ *            c(1.0), c(0.0))).get();
+ * double accuracy = optimizer.accuracy((expected, output) -> {
+ *     try (PackedCollection result = agreement.evaluate(expected, output)) {
+ *         return result.toDouble(0) == 1.0;
+ *     }
+ * });
  *
  * System.out.println("Final loss: " + result.getFinalTrainLoss());
  * System.out.println("Accuracy: " + (accuracy * 100) + "%");

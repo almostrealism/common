@@ -1052,17 +1052,6 @@ public class PackedCollection extends MemoryDataAdapter
 		return Math.sqrt(lengthSq());
 	}
 
-	/**
-	 * Returns the index of the element with the largest value in this collection,
-	 * as computed by {@link #argmax(double[])}.
-	 *
-	 * @return the zero-based index of the maximum element (the first one when the
-	 *         maximum is tied), or -1 if the collection is empty
-	 */
-	public int argmax() {
-		return argmax(doubleStream(0, getMemLength()).toArray());
-	}
-
 	@Override
 	public PackedCollection traverse(int axis) {
 		return reshape(getShape().traverse(axis));

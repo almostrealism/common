@@ -16,8 +16,11 @@
 
 package org.almostrealism.util;
 
+import io.almostrealism.compute.Process;
 import io.almostrealism.profile.CompilationTimingListener;
 import io.almostrealism.profile.OperationMetadata;
+import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.PackedCollection;
@@ -32,6 +35,7 @@ import java.util.List;
 import java.util.LongSummaryStatistics;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.function.UnaryOperator;
@@ -61,6 +65,63 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 	default CompilationMeasurement measureCompilation(String label, Supplier<PackedCollection> workload) {
 		Hardware.getLocalHardware().getComputer().evictAllInstructions();
 		return measureWarmCompilation(label, workload);
+	}
+
+	/**
+	 * Measures the program a producer compiles to: compiles and runs it once with an empty
+	 * instruction cache (see {@link #measureCompilation}), then runs the compiled evaluable
+	 * {@code runs} more times on the fixed inputs the producer reads, and logs the measurement
+	 * with the median time of one of those runs. This is how two entry points for the same request
+	 * are compared by the size of the kernels they generate and the time they take.
+	 *
+	 * <p>The timed runs all write to one destination allocated here, so a run's time does not
+	 * include allocating its output, and the only memory released is that destination. What an
+	 * evaluation returns is never released: a producer that presents an existing collection, such
+	 * as {@code cp(x)} or a reshape of it, returns memory its caller owns.</p>
+	 *
+	 * <p>Evaluating into a destination can take another path than evaluating without one (it
+	 * bypasses a short-circuit, for example), and the time would then describe a program other
+	 * than the one whose kernels were recorded. The timed runs must therefore compile nothing
+	 * and leave exactly the first run's output in the destination; otherwise this fails.</p>
+	 *
+	 * @param label    name of the program, carried into the measurement
+	 * @param producer the producer whose program is measured; it is optimized before compiling
+	 * @param runs     how many timed runs follow the first, at least one
+	 * @return the measurement of the first run, whose output is the producer's value
+	 * @throws IllegalArgumentException if {@code runs} is less than one
+	 * @throws AssertionError if the timed runs are not runs of the program that was measured
+	 */
+	default CompilationMeasurement measureProgram(String label, Producer<PackedCollection> producer, int runs) {
+		if (runs < 1) {
+			throw new IllegalArgumentException("runs must be at least one, but was " + runs);
+		}
+
+		AtomicReference<Evaluable<? extends PackedCollection>> compiled = new AtomicReference<>();
+		CompilationMeasurement measurement = measureCompilation(label, () -> {
+			compiled.set(Process.optimized(producer).get());
+			return compiled.get().evaluate();
+		});
+
+		List<Long> nanos = new ArrayList<>(runs);
+		try (PackedCollection destination = new PackedCollection(measurement.getOutput().getShape())) {
+			CompilationMeasurement timed = measureWarmCompilation(label + "/timed", () -> {
+				Evaluable<? extends PackedCollection> program = compiled.get().into(destination);
+				for (int i = 0; i < runs; i++) {
+					long start = System.nanoTime();
+					program.evaluate();
+					nanos.add(System.nanoTime() - start);
+				}
+				return destination;
+			});
+
+			Assert.assertEquals("Timed runs of " + label + " compiled another program", 0, timed.getKernels());
+			Assert.assertArrayEquals("Timed runs of " + label + " gave another output",
+					measurement.getOutput().toArray(), destination.toArray(), 0.0);
+		}
+
+		log(measurement.summary() + " medianRunMicros="
+				+ String.format("%.1f", CompilationMeasurement.median(nanos, Long::longValue) / 1e3));
+		return measurement;
 	}
 
 	/**

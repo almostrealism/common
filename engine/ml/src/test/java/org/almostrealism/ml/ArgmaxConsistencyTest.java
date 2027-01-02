@@ -16,7 +16,11 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ComputeRequirement;
+import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.util.CompilationMeasurement;
 import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -25,15 +29,18 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 /**
  * Pins the argmax behavior shared by the host-side
- * {@link org.almostrealism.collect.CollectionFeatures#argmax(double[])} and
- * {@link PackedCollection#argmax()} and the device greedy selection of
+ * {@link org.almostrealism.collect.CollectionFeatures#argmax(double[])}, the device search of
+ * {@link org.almostrealism.collect.CollectionFeatures#indicesOfMax} and the device greedy selection of
  * {@link AutoregressiveModel#sampleToken(PackedCollection, int, double, double, java.util.Random)},
  * so that all three agree on the same input: the index of the largest value,
- * the first such index when the maximum is tied, and {@code -1} for an empty input.
+ * the first such index when the maximum is tied and, where the kernel keeps IEEE comparisons, a
+ * {@code NaN} chosen only when it is the first element. An empty input is {@code -1} for the array form and the greedy selection; the
+ * device search has none, because no collection is empty.
  */
 public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationMeasurementFeatures {
 
@@ -59,12 +66,43 @@ public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationM
 	}
 
 	/**
+	 * Returns the position of the largest of the given values, as the device search for one
+	 * position finds it.
+	 *
+	 * @param values the values to search, read as one vector
+	 * @return the position found
+	 */
+	private int position(PackedCollection values) {
+		try (PackedCollection position = indicesOfMax(cp(values), 1).evaluate()) {
+			return (int) position.toDouble(0);
+		}
+	}
+
+	/**
+	 * Returns the position a device search finds with the CPU required. The rule for {@code NaN} is
+	 * asserted there, because a backend that compiles with fast math, such as Metal, does not
+	 * guarantee comparisons with {@code NaN}.
+	 *
+	 * @param search the search to run
+	 * @return the position found
+	 */
+	private int onCpu(IntSupplier search) {
+		Hardware.getLocalHardware().getComputer().pushRequirements(List.of(ComputeRequirement.CPU));
+
+		try {
+			return search.getAsInt();
+		} finally {
+			Hardware.getLocalHardware().getComputer().popRequirements();
+		}
+	}
+
+	/**
 	 * All three implementations select the unique maximum.
 	 */
 	@Test(timeout = 30000)
 	public void distinctMaximum() {
 		Assert.assertEquals(2, argmax(distinct().toArray()));
-		Assert.assertEquals(2, distinct().argmax());
+		Assert.assertEquals(2, position(distinct()));
 		Assert.assertEquals(2, AutoregressiveModel.sampleToken(distinct(),
 				SIZE, 0.0, 1.0, null));
 	}
@@ -80,25 +118,46 @@ public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationM
 	}
 
 	/**
-	 * {@link PackedCollection#argmax()} selects the first of tied maxima, agreeing with
-	 * the array form. It previously reduced with {@code a > b ? a : b}, which kept the
-	 * last of tied maxima and returned {@code 3} here.
+	 * The device search selects the first of tied maxima, agreeing with the array form.
 	 */
 	@Test(timeout = 30000)
 	public void tiedMaximumCollection() {
-		Assert.assertEquals(1, tied().argmax());
+		Assert.assertEquals(1, position(tied()));
 	}
 
 	/**
-	 * {@link PackedCollection#argmax()} on a row of a traversed collection searches
-	 * only that row, as {@code NegativeLogLikelihood} relies on.
+	 * The device search of a row of a traversed collection searches only that row.
 	 */
 	@Test(timeout = 30000)
 	public void collectionRowView() {
 		PackedCollection rows = pack(0.0, 9.0, 1.0, 5.0, 2.0, 7.0)
 				.reshape(shape(2, 3)).traverse(1);
-		Assert.assertEquals(1, rows.get(0).argmax());
-		Assert.assertEquals(2, rows.get(1).argmax());
+		Assert.assertEquals(1, position(rows.get(0)));
+		Assert.assertEquals(2, position(rows.get(1)));
+	}
+
+	/**
+	 * A {@code NaN} after the first element never displaces the current maximum, for the array
+	 * form, the device search and the greedy sampler alike, as their javadoc states.
+	 */
+	@Test(timeout = 30000)
+	public void nanAfterTheFirstIsNeverChosen() {
+		PackedCollection values = pack(1.0, Double.NaN, 3.0, Double.NaN, 2.0);
+		Assert.assertEquals(2, argmax(values.toArray()));
+		Assert.assertEquals(2, onCpu(() -> position(values)));
+		Assert.assertEquals(2, onCpu(() ->
+				AutoregressiveModel.sampleToken(values, SIZE, 0.0, 1.0, null)));
+	}
+
+	/**
+	 * A {@code NaN} in the first position is held, because no comparison with it is true, so the
+	 * array form and the device search both return {@code 0}.
+	 */
+	@Test(timeout = 30000)
+	public void nanFirstIsHeld() {
+		PackedCollection values = pack(Double.NaN, 1.0, 3.0, 2.0, -1.0);
+		Assert.assertEquals(0, argmax(values.toArray()));
+		Assert.assertEquals(0, onCpu(() -> position(values)));
 	}
 
 	/**
@@ -178,5 +237,72 @@ public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationM
 
 		int emptyVocabToken = AutoregressiveModel.sampleToken(distinct(), 0, 0.0, 1.0, null);
 		Assert.assertEquals(argmax(new double[0]), emptyVocabToken);
+	}
+
+	/**
+	 * The device search has no empty case to answer: no collection, not even a
+	 * view, can be built with zero elements, so the device search always has a position to choose.
+	 */
+	@Test(timeout = 30000)
+	public void emptyCollectionCannotExist() {
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> distinct().range(new TraversalPolicy(true, 0)));
+	}
+
+	/** A view that starts within another collection is searched from its own first element. */
+	@Test(timeout = 30000)
+	public void offsetView() {
+		PackedCollection view = pack(9.0, 1.0, 5.0, 2.0, 8.0).range(shape(3), 1);
+		Assert.assertEquals(1, position(view));
+		Assert.assertEquals(1, AutoregressiveModel.sampleToken(view, 3, 0.0, 1.0, null));
+	}
+
+	/**
+	 * A collection read through a {@link io.almostrealism.collect.TraversalOrdering} is searched in
+	 * its logical order, as the array form searches {@link PackedCollection#toArray()}: the index
+	 * names the logical element, not the stored one, and an absent element takes part as zero.
+	 */
+	@Test(timeout = 30000)
+	public void orderedCollectionIsSearchedLogically() {
+		PackedCollection permuted = new PackedCollection(shape(4), 0, pack(10.0, 20.0, 40.0, 30.0), 0,
+				new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		Assert.assertEquals(0, position(permuted));
+		Assert.assertEquals(argmax(permuted.toArray()), position(permuted));
+
+		PackedCollection sparse = new PackedCollection(shape(4), 0, pack(-2.0, -3.0), 0,
+				new ExplicitIndexTraversalOrdering(pack(0, -1, -1, 1)));
+		Assert.assertEquals(1, position(sparse));
+		Assert.assertEquals(argmax(sparse.toArray()), position(sparse));
+	}
+
+	/** A search of a second collection of the same shape reuses the kernel compiled for the first. */
+	@Test(timeout = 60000)
+	public void repeatedSearchesCompileOnce() {
+		PackedCollection first = distinct();
+		PackedCollection second = tied();
+
+		CompilationMeasurement cold = measureCompilation("argmax/first", () -> {
+			Assert.assertEquals(2, position(first));
+			return first;
+		});
+		CompilationMeasurement warm = measureWarmCompilation("argmax/second", () -> {
+			Assert.assertEquals(1, position(second));
+			return second;
+		});
+
+		Assert.assertTrue(cold.getKernels() > 0);
+		Assert.assertEquals(0, warm.getKernels());
+	}
+
+	/**
+	 * A collection repeated by a {@link io.almostrealism.collect.TraversalOrdering} stores fewer
+	 * elements than it has, and the search covers all the elements it has.
+	 */
+	@Test(timeout = 30000)
+	public void repeatedCollectionIsSearchedLogically() {
+		PackedCollection repeated = pack(1.0, 5.0, 2.0).repeat(3);
+		Assert.assertEquals(9, repeated.getShape().getTotalSize());
+		Assert.assertEquals(1, position(repeated));
+		Assert.assertEquals(argmax(repeated.toArray()), position(repeated));
 	}
 }

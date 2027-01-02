@@ -105,7 +105,9 @@ import java.util.stream.Stream;
  *   <li>{@link CollectionFeatures} (this interface) - {@code concat}, element indexing
  *       ({@code c(collection, index)}, {@code index}, {@code sizeOf}), {@code a} (assignment),
  *       {@code broadcast} (expanding a per-position value across a shape), the generic
- *       {@code compute} factories, and host-side utilities ({@code argmax}, {@code topK})</li>
+ *       {@code compute} factories, the position searches {@code indicesOfMax} and
+ *       {@code largestMask}, and their host-side counterparts for host-computed values
+ *       ({@code argmax}, {@code topK})</li>
  * </ul>
  *
  * <h2>Usage Examples</h2>
@@ -334,11 +336,14 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
 	 *
 	 * <p>The marked positions of a row are the ones {@link #indicesOfMax(Producer, int)} chooses from
-	 * it, found by the same {@link IndexOfMaxComputation} with one group per row. The last position
-	 * the search chooses holds the smallest marked value, so a position is marked when it holds a
-	 * larger value, or an equal value no later in the row. Ties therefore go to the earlier position,
-	 * exactly {@code k} positions of every row are marked, and the work grows with
-	 * {@code size * k}.</p>
+	 * it, found by the same search: the {@link IndexOfMaxComputation} for {@code k} positions of every
+	 * row, one pass over the row with {@code size * k} comparisons, whose positions are then marked by
+	 * comparing each of them with every position of the row (a {@code [rows, size, k]} grid). Ties
+	 * therefore go to the earlier position, and exactly {@code k} positions of every row are marked,
+	 * whatever values the row holds, including {@code NaN}, wherever the kernel keeps IEEE
+	 * comparisons of non-finite values. A backend that compiles with fast math, such as Metal, does
+	 * not guarantee those comparisons, so a row holding {@code NaN} is not guaranteed this behavior
+	 * there.</p>
 	 *
 	 * <p>The mask does not depend on whether the search is embedded in its kernel or isolated in its
 	 * own, but the embedded search grows exponentially with the size of a row, so the optimizer
@@ -358,20 +363,11 @@ public interface CollectionFeatures extends GradientFeatures {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
 		}
 
-		TraversalPolicy grid = shape(rows, size);
-		TraversalPolicy perRow = shape(rows, 1);
-		CollectionProducer values = c(input).reshape(grid);
-		CollectionProducer last = new IndexOfMaxComputation(values.traverse(1), k)
-				.reshape(shape(rows, k)).subset(perRow, 0, k - 1);
-		CollectionProducer smallest = c(perRow, values,
-				integers(0, rows).multiply(c(size)).reshape(perRow).add(last));
-
-		CollectionProducer lastPosition = repeat(size, last.traverse(1)).reshape(grid);
-		CollectionProducer threshold = repeat(size, smallest.traverse(1)).reshape(grid);
-		CollectionProducer position = repeat(rows, integers(0, size).traverse(0)).reshape(grid);
-		CollectionProducer tied = greaterThan(position, lastPosition, c(0.0), c(1.0));
-		return greaterThan(values, threshold, c(1.0),
-				equals(values, threshold, tied, c(0.0))).reshape(inputShape);
+		TraversalPolicy grid = shape(rows, size, k);
+		CollectionProducer positions = new IndexOfMaxComputation(c(input).reshape(shape(rows, size)).traverse(1), k);
+		CollectionProducer position = integers(0, size).repeat(1, k).repeat(0, rows);
+		return equals(broadcast(grid, 2, positions), position, c(1.0), c(0.0))
+				.traverse(2).sum().reshape(inputShape);
 	}
 
 	/**
@@ -891,8 +887,21 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
-	 * Returns the index of the maximum value in the array. When the maximum occurs
-	 * more than once, the first occurrence is returned.
+	 * Returns the index of the maximum value in a host array. When the maximum occurs more than
+	 * once, the first occurrence is returned.
+	 *
+	 * <p>This is deliberately a host search, kept beside {@link AggregationFeatures#indexOfMax(Producer)}
+	 * for values that are computed on the host and never reside on the device, such as the scores
+	 * of the graph algorithms in {@code org.almostrealism.graph.algorithm}. Values that are already
+	 * in a {@link PackedCollection} are searched with {@code indexOfMax} instead, whose producer
+	 * is composed into the graph that reads the position: uploading a host array only to search it
+	 * moves host-computed data into device memory, which the memory policy forbids. The two searches
+	 * follow the same rule: both hold the first element and replace it only with a strictly larger
+	 * one, so they agree on ties (the first occurrence). This host search also follows that rule for
+	 * {@code NaN}, which is returned when it is the first element and never chosen otherwise. The
+	 * device search follows it only where the kernel keeps IEEE comparisons of non-finite values: a
+	 * backend that compiles with fast math, such as Metal, may not, so its choice among rows holding
+	 * {@code NaN} is not guaranteed to match this method.</p>
 	 *
 	 * @param values the array to search
 	 * @return the index of the maximum value, or -1 if the array is empty
@@ -912,7 +921,15 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
-	 * Returns the indices of the top-k values in descending order.
+	 * Returns the indices of the top-k values of a host array in descending order.
+	 *
+	 * <p>This is deliberately a host search, kept beside {@link #indicesOfMax(Producer, int)} for
+	 * values computed on the host that never reside on the device (the graph algorithms'
+	 * scores); see {@link #argmax(double[])} for why such values are not uploaded to be searched.
+	 * Values already in a {@link PackedCollection} use {@code indicesOfMax}. The two agree on
+	 * finite values, with ties to the lower index, but differ at the edges: this method never
+	 * chooses {@code NaN} and returns fewer than {@code k} positions when the remaining values
+	 * are negative infinity, where {@code indicesOfMax} always returns {@code k} positions.</p>
 	 *
 	 * @param values the array to search
 	 * @param k the number of top values to return

@@ -675,7 +675,9 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * operation anew and releases it before returning, but the shared instruction cache matches it by
 	 * signature to the kernel the first call compiled, and releasing an operation leaves shared
 	 * instructions in place, so a caller choosing one token per step (such as a GRU decode loop)
-	 * compiles the selection only once.</p>
+	 * compiles the selection only once. A {@code vocabSize} of zero offers no token, and no
+	 * zero-length view of the logits can exist, so this method answers {@code -1} for it, as the
+	 * array form {@code argmax(double[])} answers an empty array.</p>
 	 *
 	 * @param logits      logit collection of shape (vocabSize)
 	 * @param vocabSize   number of entries to consider

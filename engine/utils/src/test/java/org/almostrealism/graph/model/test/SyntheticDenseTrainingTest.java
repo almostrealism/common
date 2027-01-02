@@ -250,7 +250,7 @@ public class SyntheticDenseTrainingTest extends TestSuiteBase implements ModelTe
 				(result.isEarlyStopped() ? " (early stopped)" : ""));
 
 		// Calculate classification accuracy
-		double accuracy = optimizer.accuracy((expected, actual) -> expected.argmax() == actual.argmax());
+		double accuracy = optimizer.accuracy(sameMaximumPosition(model.getOutputShape()));
 		log("Accuracy: " + (accuracy * 100) + "%");
 
 		// Verify reasonable accuracy (random would be 50% for binary)

@@ -17,7 +17,11 @@
 package org.almostrealism.util;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.io.CSVReceptor;
 import org.almostrealism.hardware.Hardware;
@@ -32,6 +36,7 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiPredicate;
 import java.util.function.Supplier;
 
 import org.almostrealism.optimize.TrainingResult;
@@ -114,6 +119,62 @@ public interface ModelTestFeatures extends TestFeatures {
 	 */
 	default GradientRecorder gradientRecorder(List<PackedCollection> recorded) {
 		return new GradientRecorder(recorded);
+	}
+
+	/**
+	 * Compares the positions at which two collections, each read as one vector, hold their largest
+	 * value: the result is one when the positions are the same and zero otherwise, and a tied
+	 * largest value is at its earliest position. A one-hot target and the output of a classifier
+	 * agree when this is one, which is what a test scoring a classifier with
+	 * {@link ModelOptimizer#accuracy} asks of every sample.
+	 *
+	 * <p>Nothing is evaluated here. A test that scores many samples uses
+	 * {@link #sameMaximumPosition(TraversalPolicy)}, which compiles this comparison once.</p>
+	 *
+	 * @param expected the target values
+	 * @param actual   the values to compare with the target
+	 * @return a producer of the single value one or zero
+	 */
+	default CollectionProducer sameMaximumPosition(Producer<PackedCollection> expected,
+												   Producer<PackedCollection> actual) {
+		return equals(indicesOfMax(expected, 1), indicesOfMax(actual, 1), c(1.0), c(0.0));
+	}
+
+	/**
+	 * Compiles {@link #sameMaximumPosition(Producer, Producer)} for outputs of the given shape, as
+	 * the validator a test passes to {@link ModelOptimizer#accuracy} to score a classifier.
+	 *
+	 * <p>The comparison is compiled once, here, over {@link #v(TraversalPolicy, int) arguments} of
+	 * that shape, and the one program is run for each sample. A comparison of collections captured
+	 * with {@code cp(...)} has their memory offsets in its signature, so it would be compiled again
+	 * for a sample at another offset. Each test of the predicate releases the collection its run
+	 * produced, so scoring a dataset leaves nothing allocated per sample; the collections compared
+	 * belong to the caller and are not released.</p>
+	 *
+	 * <p>A target may have other dimensions than the output, but must have as many values: the
+	 * program reads the number of values it was compiled for, so the predicate throws an
+	 * {@link IllegalArgumentException} for a collection of another size rather than score it on
+	 * part of its values, or on memory past its end.</p>
+	 *
+	 * @param outputShape the shape of the model output
+	 * @return a predicate that holds when the target and the output have their largest value at the
+	 *         same position
+	 */
+	default BiPredicate<PackedCollection, PackedCollection> sameMaximumPosition(TraversalPolicy outputShape) {
+		Evaluable<? extends PackedCollection> agreement = Process.optimized(
+				sameMaximumPosition(v(outputShape, 0), v(outputShape, 1))).get();
+		return (expected, actual) -> {
+			for (PackedCollection values : List.of(expected, actual)) {
+				if (values.getShape().getTotalSize() != outputShape.getTotalSize()) {
+					throw new IllegalArgumentException("Cannot compare " + values.getShape() +
+							" as an output of shape " + outputShape);
+				}
+			}
+
+			try (PackedCollection result = agreement.evaluate(expected, actual)) {
+				return result.toDouble(0) == 1.0;
+			}
+		};
 	}
 
 	/**
